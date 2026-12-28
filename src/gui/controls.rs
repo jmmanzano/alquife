@@ -78,7 +78,8 @@ impl Pane<'_> {
         self.look.sprites.paint(ui, self.canvas, blits);
     }
 
-    /// Frame of the whole window, which is moved by its title and resized by its corner.
+    /// Frame of the whole window, which is moved by its title, resized by its corner
+    /// and minimized by itself.
     /// Returns whether the close button was pressed.
     pub fn window(&self, ui: &mut Ui, id: &str, title: &str, (width, height): (u32, u32)) -> bool {
         let canvas = self.canvas;
@@ -95,6 +96,11 @@ impl Pane<'_> {
         if close.is_pointer_button_down_on() {
             self.paint(ui, [Blit { sheet: Sheet::Gen, src: (148, 42), size: (9, 9), dst: (width - 11, 3) }]);
         }
+        // The media library of Winamp could not be minimized: use the button of its main window
+        let minimize = ui.interact(canvas.rect(width - 21, 3, 9, 9), Id::unique((id, "minimize")), Sense::click());
+        let row = if minimize.is_pointer_button_down_on() { 9 } else { 0 };
+        self.paint(ui, [Blit { sheet: Sheet::TitleBar, src: (9, row), size: (9, 9), dst: (width - 21, 3) }]);
+        if minimize.on_hover_text("Minimize").clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)); }
         let grip = ui.interact(canvas.rect(width - 20, height - 14, 20, 14), Id::unique((id, "resize")), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
         if grip.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)); }

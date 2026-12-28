@@ -75,6 +75,11 @@ pub struct WindowSize {
     pub reopen: bool,
 }
 
+/// A minimized window keeps running, but on Windows it has no size worth looking at
+fn is_minimized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+}
+
 impl WindowSize {
     pub fn new(unit: f32) -> Self {
         Self {
@@ -115,7 +120,7 @@ impl WindowSize {
     /// `size` is the last one, and the one it is opened again with.
     pub fn update_free(&mut self, ctx: &egui::Context, scale: u8, smallest: (u32, u32), size: &mut (u32, u32)) {
         // The window that is closing must not change the size of the next one
-        if self.reopen { return; }
+        if self.reopen || is_minimized(ctx) { return; }
         let current = ctx.content_rect().size();
         let ready = self.measure(ctx, scale);
         let limit = vec2(smallest.0 as f32, smallest.1 as f32) * self.unit;
@@ -148,6 +153,7 @@ impl WindowSize {
     /// Adjust the window to the panels, or the panels to the window. Returns the size to draw
     /// each skin pixel; the height of the playlist may change.
     pub fn update(&mut self, ctx: &egui::Context, scale: u8, equalizer: bool, mut playlist: Option<&mut u32>) -> f32 {
+        if is_minimized(ctx) { return self.unit; }
         let screen = ctx.pixels_per_point();
         let current = ctx.content_rect().size();
         if !self.measure(ctx, scale) { return fitting_unit(current, equalizer, playlist.as_deref().copied(), screen); }
@@ -240,5 +246,47 @@ mod tests {
         assert_eq!(valid_playlist_height(50), PANEL_HEIGHT);
         assert_eq!(valid_playlist_height(150), 150);
         assert_eq!(valid_playlist_height(u32::MAX), MAX_PLAYLIST_HEIGHT);
+    }
+
+    /// One frame of a window. Returns whether it asked to be closed.
+    fn frame(ctx: &egui::Context, size: Vec2, minimized: bool, update: impl Fn(&egui::Context)) -> bool {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        let mut input = egui::RawInput { screen_rect, ..Default::default() };
+        let info = egui::ViewportInfo { minimized: Some(minimized), monitor_size: Some(vec2(1920.0, 1080.0)), ..Default::default() };
+        input.viewports.insert(egui::ViewportId::ROOT, info);
+        let mut output = ctx.run_ui(input, |ui| update(ui.ctx()));
+        output.textures_delta.clear();
+        output.viewport_output.values().any(|viewport| viewport.commands.contains(&ViewportCommand::Close))
+    }
+
+    #[test]
+    fn minimizing_does_not_change_or_reopen_the_window() {
+        use std::cell::{Cell, RefCell};
+        let ready = || RefCell::new(WindowSize { first_frame: Instant::now().checked_sub(Duration::from_secs(1)), ..WindowSize::new(2.0) });
+        let ctx = egui::Context::default();
+
+        let (window, size) = (ready(), Cell::new((400, 380)));
+        let update = |ctx: &egui::Context| {
+            let mut new = size.get();
+            window.borrow_mut().update_free(ctx, 2, (335, 310), &mut new);
+            size.set(new);
+        };
+        assert!(!frame(&ctx, vec2(800.0, 760.0), false, update));
+        assert!(!frame(&ctx, vec2(1.0, 1.0), true, update));
+        assert_eq!(size.get(), (400, 380));
+        assert!(!frame(&ctx, vec2(800.0, 760.0), false, update));
+        assert_eq!(size.get(), (400, 380));
+
+        let (window, height) = (ready(), Cell::new(116));
+        let update = |ctx: &egui::Context| {
+            let mut new = height.get();
+            window.borrow_mut().update(ctx, 2, true, Some(&mut new));
+            height.set(new);
+        };
+        let whole = window_size(true, Some(116), 2.0);
+        assert!(!frame(&ctx, whole, false, update));
+        assert!(!frame(&ctx, vec2(1.0, 1.0), true, update));
+        assert!(!frame(&ctx, whole, false, update));
+        assert_eq!(height.get(), 116);
     }
 }
