@@ -23,9 +23,14 @@ impl Canvas {
         self.origin + vec2(x as f32, y as f32) * self.unit
     }
 
+    /// The same canvas, starting at another point
+    pub fn at(&self, x: u32, y: u32) -> Self {
+        Self { origin: self.point(x, y), ..*self }
+    }
+
     /// The same canvas, starting lower
     pub fn below(&self, y: u32) -> Self {
-        Self { origin: self.point(0, y), ..*self }
+        self.at(0, y)
     }
 }
 

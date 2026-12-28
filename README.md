@@ -10,7 +10,7 @@ Alquife is a fork of [Ferrosonic](https://github.com/aarondill/ferrosonic) with 
 - **Artist/album browser** - Tree-based navigation with artist and album listings
 - **Winamp look** - Optional graphical window that uses classic Winamp skins (`alquife gui`)
 - **Playlists** - Browse and play server playlists with shuffle
-- **Internet radio** - Play radio stations configured on your Subsonic server
+- **Internet radio** - Play radio stations configured on your Subsonic server, or search for them in Radio Browser
 - **Queue management** - Add, remove, reorder, shuffle, and skip low-rated songs
 - **Offline song cache** - Automatically cache played songs or download selected songs and albums for offline playback
 - **Album covers** - Display the currently playing album's artwork alongside the queue
@@ -115,11 +115,13 @@ Only one copy of Alquife can be open at a time, because the terminal and the win
 
 ## Graphical window
 
-`alquife gui` opens a player that looks like Winamp 2, with the main panel, the equalizer and the playlist in one window. The first time, it offers to download the classic Winamp 2.91 skin; skins are not included in Alquife.
+`alquife gui` opens a window with the player, the equalizer and the playlist, drawn with the frame, buttons and colors of a Winamp skin. The first time, it offers to download the classic Winamp 2.91 skin; skins are not included in Alquife.
 
-- **Other skins**: open the menu (top left corner) and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Modern `.wal` skins are not supported.
-- **Size**: the menu offers 1x to 4x, and the middle button of the title bar changes it. Drag the bottom right corner of the playlist to make it taller. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
-- **Library, radios, server and sound output**: press the eject button, **ADD** in the playlist, or `L`.
+- **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the 2.91 skin. Modern `.wal` skins are not supported.
+- **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. To go back, open the menu in their top left corner.
+- **Size**: drag the bottom right corner. The menu also makes everything bigger, from 1x to 4x. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
+- **Library, radios, server and sound output**: press **Library** or `L`.
+- **Internet radio**: in the library, search stations by name, country or genre in [Radio Browser](https://www.radio-browser.info), play them, or add them to your server.
 - **Equalizer**: moving a slider saves the result in a preset called `Custom`; your other presets are not modified. The sliders cover ±20 dB and Alquife's own bands: place the pointer over one to see its real frequency.
 
 | Key | Action |

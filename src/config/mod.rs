@@ -70,6 +70,14 @@ pub struct Config {
     /// Graphical interface: size of each skin pixel the last time, to open the window with it
     #[serde(rename = "GuiUnit", default)]
     pub gui_unit: f32,
+    /// Graphical interface: Winamp panels instead of the look of the library
+    #[serde(rename = "GuiClassic", default)]
+    pub gui_classic: bool,
+    /// Graphical interface: size of the window, in skin pixels (0 = default)
+    #[serde(rename = "GuiWidth", default)]
+    pub gui_width: u32,
+    #[serde(rename = "GuiHeight", default)]
+    pub gui_height: u32,
     #[serde(rename = "GuiShowEqualizer", default = "Config::default_true")]
     pub gui_show_equalizer: bool,
     #[serde(rename = "GuiShowPlaylist", default = "Config::default_true")]
@@ -99,6 +107,7 @@ impl Default for Config {
             notifications_enabled: false, audio_output_device: None,
             auto_update_enabled: false, show_cover_art: true, cache_size_gb: 1, radio_browser_enabled: false, path: None,
             equalizer_preamp: equalizer::EQ_PREAMP_DB, repeat_queue: false, gui_skin: String::new(), gui_scale: 0, gui_unit: 0.0,
+            gui_classic: false, gui_width: 0, gui_height: 0,
             gui_show_equalizer: true, gui_show_playlist: true, gui_playlist_height: 0,
         }
     }

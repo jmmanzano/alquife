@@ -141,7 +141,7 @@ impl App {
         Ok(())
     }
 
-    async fn add_browser_station(&self, station: &crate::subsonic::models::InternetRadioStation) {
+    pub(super) async fn add_browser_station(&self, station: &crate::subsonic::models::InternetRadioStation) {
         let Some(client) = self.subsonic.as_ref() else {
             self.state.write().await.notify_error("Configure a Subsonic server before adding a station");
             return;
@@ -170,7 +170,7 @@ impl App {
         }
     }
 
-    async fn search_radio_browser(&self) {
+    pub(super) async fn search_radio_browser(&self) {
         let mut state = self.state.write().await;
         if !state.config.radio_browser_enabled { return; }
         state.radio.browser_generation = state.radio.browser_generation.wrapping_add(1);

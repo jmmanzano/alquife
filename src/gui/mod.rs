@@ -1,5 +1,6 @@
 //! Graphical interface that looks like Winamp 2 and uses its skins.
 
+mod controls;
 mod layout;
 mod library;
 mod player;
