@@ -1,6 +1,6 @@
 use crossterm::event::{self, KeyCode};
 
-use crate::audio::{list_sinks, move_sink_input, get_own_sink_input_index};
+use crate::audio::list_sinks;
 use crate::app::state::AudioOutputMode;
 use crate::error::Error;
 
@@ -123,104 +123,25 @@ impl App {
         {
             let mut state = self.state.write().await;
             state.config.audio_output_device = sink_name.clone();
-            if let Err(e) = state.config.save_default() {
+            if let Err(e) = state.config.save() {
                 state.notify_error(format!("Failed to save config: {}", e));
                 return;
             }
         }
 
-        // Get current playback state (if playing)
-        let current_url = self.ffmpeg.get_current_url();
-        let was_playing = self.ffmpeg.is_playing();
-        let position = if current_url.is_some() {
-            self.ffmpeg.get_time_pos().ok()
-        } else {
-            None
-        };
+        // Streams opened from now on go to this sink. Other applications are not affected.
+        #[cfg(target_os = "linux")]
+        crate::audio::set_stream_target(sink_name.as_deref());
 
-        match &sink_name {
-            Some(name) => {
-                // Set PULSE_SINK so all future CPAL streams from THIS process go to this sink only.
-                // This does NOT affect other applications.
-                std::env::set_var("PULSE_SINK", name);
-
-                // Move the already-playing stream to the new sink immediately
-                let sink = name.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    if let Some(input_idx) = get_own_sink_input_index() {
-                        move_sink_input(input_idx, &sink)
-                    } else {
-                        // Nothing playing yet; PULSE_SINK env var is enough for when it starts
-                        Ok(())
-                    }
-                })
-                .await;
-
-                let mut state = self.state.write().await;
-                match result {
-                    Ok(Ok(())) => state.notify(format!("Audio output: {}", label)),
-                    Ok(Err(e)) => state.notify_error(format!("pactl error: {}", e)),
-                    Err(e) => state.notify_error(format!("Internal error: {}", e)),
-                }
-
-                // Restart FFmpeg with the new device if something was playing
-                if let Some(url) = current_url {
-                    drop(state);
-                    self.restart_audio_backend(sink_name.clone()).await;
-                    
-                    // Reload the track if it was playing
-                    if was_playing {
-                        let _ = self.ffmpeg.loadfile(&url);
-                        if let Some(pos) = position {
-                            let _ = self.ffmpeg.seek(pos);
-                        }
-                        let _ = self.ffmpeg.resume();
-                    } else {
-                        // Just load it without playing
-                        let _ = self.ffmpeg.loadfile(&url);
-                    }
-                }
+        let playing_radio = self.state.read().await.playing_radio;
+        let result = self.ffmpeg.switch_device(sink_name, playing_radio);
+        let mut state = self.state.write().await;
+        match result {
+            Ok(()) => state.notify(format!("Audio output: {}", label)),
+            Err(e) => {
+                state.now_playing.state = PlaybackState::Stopped;
+                state.notify_error(format!("Audio error: {}", e));
             }
-            None => {
-                // Remove the forced routing — new streams go to system default again
-                std::env::remove_var("PULSE_SINK");
-                let mut state = self.state.write().await;
-                state.notify("Audio output: System default");
-
-                // Restart FFmpeg with default device if something was playing
-                if let Some(url) = current_url {
-                    drop(state);
-                    self.restart_audio_backend(None).await;
-                    
-                    if was_playing {
-                        let _ = self.ffmpeg.loadfile(&url);
-                        if let Some(pos) = position {
-                            let _ = self.ffmpeg.seek(pos);
-                        }
-                        let _ = self.ffmpeg.resume();
-                    } else {
-                        let _ = self.ffmpeg.loadfile(&url);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Restart the FFmpeg audio backend with a new device
-    async fn restart_audio_backend(&mut self, device_name: Option<String>) {
-        use crate::audio::ffmpeg::FfmpegController;
-
-        // Stop current playback
-        let _ = self.ffmpeg.stop();
-
-        // Create new controller with the new device
-        self.ffmpeg = FfmpegController::with_device(device_name);
-
-        // Restart FFmpeg
-        if let Err(e) = self.ffmpeg.start() {
-            let mut state = self.state.write().await;
-            state.notify_error(format!("Failed to restart audio backend: {}", e));
         }
     }
 }
-

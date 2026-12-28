@@ -8,6 +8,7 @@ impl App {
     /// Handle queue page keys
     pub(super) async fn handle_queue_key(&mut self, key: event::KeyEvent) -> Result<(), Error> {
         let mut state = self.state.write().await;
+        state.clamp_queue_selection();
 
         match key.code {
             KeyCode::Char('D') => {
@@ -62,30 +63,15 @@ impl App {
             KeyCode::Char('d') => {
                 // Remove selected song
                 if let Some(idx) = state.queue_state.selected {
-                    if idx < state.queue.len() {
-                        let song = state.queue.remove(idx);
+                    if let Some(song) = state.remove_from_queue(idx) {
                         state.notify(format!("Removed: {}", song.title));
-                        // Adjust selection
-                        if state.queue.is_empty() {
-                            state.queue_state.selected = None;
-                        } else if idx >= state.queue.len() {
-                            state.queue_state.selected = Some(state.queue.len() - 1);
-                        }
-                        // Adjust queue position
-                        if let Some(pos) = state.queue_position {
-                            if idx < pos {
-                                state.queue_position = Some(pos - 1);
-                            } else if idx == pos {
-                                state.queue_position = None;
-                            }
-                        }
                     }
                 }
             }
             KeyCode::Char('J') => {
                 // Move down
                 if let Some(idx) = state.queue_state.selected {
-                    if idx < state.queue.len() - 1 {
+                    if idx + 1 < state.queue.len() {
                         state.queue.swap(idx, idx + 1);
                         state.queue_state.selected = Some(idx + 1);
                         // Adjust queue position if needed
@@ -131,6 +117,8 @@ impl App {
                     }
                 } else {
                     state.queue.shuffle(&mut rng);
+                    // Every song is ahead now, whatever was removed before
+                    state.next_after_removed = state.next_after_removed.map(|_| 0);
                 }
                 state.notify("Queue shuffled");
             }

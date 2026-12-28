@@ -36,22 +36,7 @@ impl App {
                     let playlist_name = playlist.name.clone();
                     drop(state);
 
-                    if let Some(ref client) = self.subsonic {
-                        match client.get_playlist(&playlist_id).await {
-                            Ok((_playlist, songs)) => {
-                                let mut state = self.state.write().await;
-                                let count = songs.len();
-                                state.playlists.songs = songs;
-                                state.playlists.selected_song = if count > 0 { Some(0) } else { None };
-                                state.playlists.focus = 1;
-                                state.notify(format!("Loaded playlist: {} ({} songs)", playlist_name, count));
-                            }
-                            Err(e) => {
-                                let mut state = self.state.write().await;
-                                state.notify_error(format!("Failed to load playlist: {}", e));
-                            }
-                        }
-                    }
+                    self.load_playlist(playlist_id, playlist_name);
                     self.last_click = Some((x, y, std::time::Instant::now()));
                     return Ok(());
                 }

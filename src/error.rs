@@ -49,7 +49,7 @@ pub enum ConfigError {
 #[derive(Error, Debug)]
 pub enum SubsonicError {
     #[error("HTTP request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Http(#[source] reqwest::Error),
 
     #[error("API error {code}: {message}")]
     Api { code: i32, message: String },
@@ -65,6 +65,14 @@ pub enum SubsonicError {
 
     #[error("URL parse error: {0}")]
     UrlParse(#[from] url::ParseError),
+}
+
+impl From<reqwest::Error> for SubsonicError {
+    /// The URL is left out: it carries the user's credentials, and these errors end up
+    /// in the log and on screen.
+    fn from(e: reqwest::Error) -> Self {
+        Self::Http(e.without_url())
+    }
 }
 
 /// Audio playback errors

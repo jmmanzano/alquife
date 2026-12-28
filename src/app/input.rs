@@ -131,16 +131,14 @@ impl App {
                 state.config.theme = state.settings_state.theme_name().to_string();
                 let label = state.settings_state.theme_name().to_string();
                 state.notify(format!("Theme: {}", label));
-                let _ = state.config.save_default();
+                let _ = state.config.save();
                 return Ok(());
             }
             // Ctrl+R to refresh data from server
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
                 state.notify("Refreshing...");
                 drop(state);
-                self.load_initial_data().await;
-                let mut state = self.state.write().await;
-                state.notify("Data refreshed");
+                self.spawn_library_load(true);
                 return Ok(());
             }
             _ => {}

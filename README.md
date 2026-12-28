@@ -77,8 +77,9 @@ sudo apt upgrade`. Packages are built on Ubuntu 22.04; older systems or other
 distributions may not satisfy their runtime library requirements.
 
 See [packaging documentation](packaging/RELEASING.md) for repository setup and
-WinGet submission. When using a package manager, disable Alquife's built-in
-automatic updater in Settings and use the package manager to update instead.
+WinGet submission. When using a package manager, update through it. Alquife
+only shows a notice when a new version is available; turn it off in
+**F6 → Update notices**.
 
 ### Build from Source
 

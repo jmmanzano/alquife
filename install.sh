@@ -60,10 +60,19 @@ fi
 
 # Download latest release binary
 echo "Downloading alquife..."
-LATEST=$(curl -sI "$REPO/releases/latest" | grep -i '^location:' | sed 's/.*tag\///' | tr -d '\r')
-DOWNLOAD_URL="$REPO/releases/download/$LATEST/$ASSET"
+LATEST=$(curl -fsSI "$REPO/releases/latest" | grep -i '^location:' | sed 's/.*tag\///' | tr -d '\r')
+if [ -z "$LATEST" ]; then
+    echo "Could not find the latest release. See: $REPO/releases" >&2
+    exit 1
+fi
 TMPFILE=$(mktemp)
-curl -sL "$DOWNLOAD_URL" -o "$TMPFILE"
+trap 'rm -f "$TMPFILE"' EXIT
+# Releases up to v0.0.7 published the binary as "alquife"
+if ! curl -fsSL "$REPO/releases/download/$LATEST/$ASSET" -o "$TMPFILE" 2>/dev/null &&
+   ! curl -fsSL "$REPO/releases/download/$LATEST/alquife" -o "$TMPFILE"; then
+    echo "Could not download alquife $LATEST. See: $REPO/releases" >&2
+    exit 1
+fi
 chmod +x "$TMPFILE"
 
 # Install
