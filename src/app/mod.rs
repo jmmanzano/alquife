@@ -100,6 +100,8 @@ pub struct App {
     radio_retries: u8,
     radio_retry_at: Option<std::time::Instant>,
     last_route_error: Option<String>,
+    last_playback_update: std::time::Instant,
+    last_persist_check: std::time::Instant,
     /// MPRIS D-Bus server (Unix / D-Bus only)
     #[cfg(unix)]
     mpris_server: Option<mpris_server::Server<MprisPlayer>>,
@@ -333,6 +335,8 @@ impl App {
             radio_retries: 0,
             radio_retry_at: None,
             last_route_error: None,
+            last_playback_update: std::time::Instant::now(),
+            last_persist_check: std::time::Instant::now(),
             #[cfg(unix)]
             mpris_server: None,
             #[cfg(unix)]
@@ -371,8 +375,8 @@ impl App {
         }
     }
 
-    /// Run the application
-    pub async fn run(&mut self) -> Result<(), Error> {
+    /// Prepare everything that does not depend on the interface: audio, media keys and presets
+    async fn start(&mut self) {
         // Undo the sample rate left behind if the previous run was killed
         if let Err(e) = self.pipewire.restore_original() {
             warn!("Could not restore the sample rate: {}", e);
@@ -436,6 +440,11 @@ impl App {
 
         #[cfg(unix)]
         self.quit_on_signals();
+    }
+
+    /// Run the application in the terminal
+    pub async fn run(&mut self) -> Result<(), Error> {
+        self.start().await;
 
         // Setup terminal
         restore_terminal_on_panic();
@@ -467,6 +476,34 @@ impl App {
 
         info!("Terminal initialized");
 
+        self.load_session().await;
+
+        // Main event loop
+        let result = self.event_loop(&mut terminal).await;
+
+        self.close().await;
+
+        // Cleanup terminal
+        disable_raw_mode().map_err(UiError::TerminalInit)?;
+        #[cfg(not(windows))]
+        execute!(
+            terminal.backend_mut(),
+            LeaveAlternateScreen,
+            DisableMouseCapture,
+            PopKeyboardEnhancementFlags
+        )
+            .map_err(UiError::TerminalInit)?;
+        #[cfg(windows)]
+        execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)
+            .map_err(UiError::TerminalInit)?;
+        terminal.show_cursor().map_err(UiError::Render)?;
+
+        info!("Terminal restored");
+        result
+    }
+
+    /// Connect to the server and restore the previous session
+    async fn load_session(&mut self) {
         // Load initial data if configured
         if let Some(client) = self.subsonic.as_ref() {
             match tokio::time::timeout(Duration::from_secs(2), client.ping()).await {
@@ -498,10 +535,10 @@ impl App {
         if let Some(message) = self.startup_error.take() {
             self.state.write().await.notify_for(message, true, Duration::from_secs(15));
         }
+    }
 
-        // Main event loop
-        let result = self.event_loop(&mut terminal).await;
-
+    /// Save the session and stop the audio
+    async fn close(&mut self) {
         // Persist queue snapshot one last time before shutdown
         self.maybe_persist_queue().await;
         self.maybe_persist_ui_state().await;
@@ -510,24 +547,6 @@ impl App {
         if let Some(task) = self.cache_task.take() { task.abort(); }
         if let Some(task) = self.connection_task.take() { task.abort(); }
         let _ = self.ffmpeg.quit();
-
-        // Cleanup terminal
-        disable_raw_mode().map_err(UiError::TerminalInit)?;
-        #[cfg(not(windows))]
-        execute!(
-            terminal.backend_mut(),
-            LeaveAlternateScreen,
-            DisableMouseCapture,
-            PopKeyboardEnhancementFlags
-        )
-            .map_err(UiError::TerminalInit)?;
-        #[cfg(windows)]
-        execute!(terminal.backend_mut(), LeaveAlternateScreen, DisableMouseCapture)
-            .map_err(UiError::TerminalInit)?;
-        terminal.show_cursor().map_err(UiError::Render)?;
-
-        info!("Terminal restored");
-        result
     }
 
     async fn load_persisted_queue(&mut self) {
@@ -850,15 +869,9 @@ impl App {
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     ) -> Result<(), Error> {
-        let mut last_playback_update = std::time::Instant::now();
-        let mut last_queue_persist_check = std::time::Instant::now();
-
         loop {
-            self.update_connection().await;
             self.update_queue_cover().await;
-            // Determine tick rate for UI updates
-            // While a track loads, check often so that it starts right away
-            let tick_rate = Duration::from_millis(if self.ffmpeg.is_loading() { 20 } else { 100 });
+            let tick_rate = self.tick_rate();
 
             // Draw UI
             {
@@ -882,68 +895,79 @@ impl App {
                 self.handle_event(event).await?;
             }
 
-            self.handle_app_events().await;
-            self.poll_audio().await;
-
-            // Process any pending audio actions (from MPRIS)
-            while let Ok(action) = self.audio_rx.try_recv() {
-                match action {
-                    AudioAction::TogglePause => { let _ = self.toggle_pause().await; }
-                    AudioAction::Pause => { let _ = self.pause_playback().await; }
-                    AudioAction::Resume => { let _ = self.resume_playback().await; }
-                    AudioAction::Next => { let _ = self.next_track().await; }
-                    AudioAction::Previous => { let _ = self.prev_track().await; }
-                    AudioAction::Stop => { let _ = self.stop_playback().await; }
-                    AudioAction::Seek(pos) => {
-                        if let Err(e) = self.audio_seek(pos) {
-                            warn!("MPRIS seek failed: {}", e);
-                        } else {
-                            let mut state = self.state.write().await;
-                            state.now_playing.position = pos;
-                        }
-                    }
-                    AudioAction::SeekRelative(offset) => {
-                        let _ = self.audio_seek_relative(offset);
-                    }
-                    AudioAction::SetVolume(vol) => {
-                        let _ = self.audio_set_volume(vol);
-                        self.state.write().await.volume = vol.clamp(0, 100);
-                    }
-                }
-            }
-
-            // Apply pending equalizer change after debounce window.
-            self.maybe_apply_scheduled_equalizer().await;
-
-            // Update playback position every ~500ms
-            let now = std::time::Instant::now();
-            // and right away when a track ends, so that the next one follows it closely
-            if now.duration_since(last_playback_update) >= Duration::from_millis(500) || self.ffmpeg.is_drained() {
-                last_playback_update = now;
-                self.update_playback_info().await;
-                #[cfg(unix)]
-                if let Some(ref server) = self.mpris_server {
-                    if let Err(e) = update_mpris_properties(server, &self.state, &mut self.mpris_snapshot).await {
-                        tracing::debug!("Failed to update MPRIS properties: {}", e);
-                    }
-                }
-            }
-
-            // Check for notification auto-clear (after 2 seconds)
-            {
-                let mut state = self.state.write().await;
-                state.check_notification_timeout();
-            }
-
-            // Persist queue snapshot every second if it changed
-            if last_queue_persist_check.elapsed() >= Duration::from_secs(1) {
-                last_queue_persist_check = std::time::Instant::now();
-                self.maybe_persist_queue().await;
-                self.maybe_persist_ui_state().await;
-            }
+            self.tick().await;
         }
 
         Ok(())
+    }
+
+    /// Time between ticks. While a track loads, check often so that it starts right away.
+    fn tick_rate(&self) -> Duration {
+        Duration::from_millis(if self.ffmpeg.is_loading() { 20 } else { 100 })
+    }
+
+    /// One step of the player, common to every interface
+    async fn tick(&mut self) {
+        self.update_connection().await;
+        self.handle_app_events().await;
+        self.poll_audio().await;
+
+        // Process any pending audio actions (from MPRIS)
+        while let Ok(action) = self.audio_rx.try_recv() {
+            match action {
+                AudioAction::TogglePause => { let _ = self.toggle_pause().await; }
+                AudioAction::Pause => { let _ = self.pause_playback().await; }
+                AudioAction::Resume => { let _ = self.resume_playback().await; }
+                AudioAction::Next => { let _ = self.next_track().await; }
+                AudioAction::Previous => { let _ = self.prev_track().await; }
+                AudioAction::Stop => { let _ = self.stop_playback().await; }
+                AudioAction::Seek(pos) => {
+                    if let Err(e) = self.audio_seek(pos) {
+                        warn!("MPRIS seek failed: {}", e);
+                    } else {
+                        let mut state = self.state.write().await;
+                        state.now_playing.position = pos;
+                    }
+                }
+                AudioAction::SeekRelative(offset) => {
+                    let _ = self.audio_seek_relative(offset);
+                }
+                AudioAction::SetVolume(vol) => {
+                    let _ = self.audio_set_volume(vol);
+                    self.state.write().await.volume = vol.clamp(0, 100);
+                }
+            }
+        }
+
+        // Apply pending equalizer change after debounce window.
+        self.maybe_apply_scheduled_equalizer().await;
+
+        // Update playback position every ~500ms
+        let now = std::time::Instant::now();
+        // and right away when a track ends, so that the next one follows it closely
+        if now.duration_since(self.last_playback_update) >= Duration::from_millis(500) || self.ffmpeg.is_drained() {
+            self.last_playback_update = now;
+            self.update_playback_info().await;
+            #[cfg(unix)]
+            if let Some(ref server) = self.mpris_server {
+                if let Err(e) = update_mpris_properties(server, &self.state, &mut self.mpris_snapshot).await {
+                    tracing::debug!("Failed to update MPRIS properties: {}", e);
+                }
+            }
+        }
+
+        // Check for notification auto-clear (after 2 seconds)
+        {
+            let mut state = self.state.write().await;
+            state.check_notification_timeout();
+        }
+
+        // Persist queue snapshot every second if it changed
+        if self.last_persist_check.elapsed() >= Duration::from_secs(1) {
+            self.last_persist_check = std::time::Instant::now();
+            self.maybe_persist_queue().await;
+            self.maybe_persist_ui_state().await;
+        }
     }
 
     async fn update_connection(&mut self) {
