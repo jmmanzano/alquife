@@ -2,6 +2,8 @@
 
 pub mod actions;
 mod equalizer;
+#[cfg(feature = "gui")]
+mod engine;
 mod input;
 mod input_artists;
 mod input_audio_devices;
@@ -47,6 +49,8 @@ use crate::subsonic::SubsonicClient;
 use crate::ui;
 
 pub use actions::*;
+#[cfg(feature = "gui")]
+pub use engine::{Collection, ConfigChange, UserAction};
 pub use state::*;
 
 /// Channel buffer size
@@ -226,6 +230,17 @@ mod playback_tests {
         assert!(!state.playing_radio);
         assert_eq!(state.now_playing.state, PlaybackState::Stopped);
         assert!(state.notification.as_ref().unwrap().is_error);
+    }
+
+    #[tokio::test]
+    async fn repeat_starts_the_queue_again() {
+        let mut app = app_with_queue(&["a", "b"]).await;
+        app.state.write().await.queue_position = Some(1);
+        app.next_track().await.unwrap();
+        assert_eq!(app.state.read().await.queue_position, Some(1));
+        app.state.write().await.config.repeat_queue = true;
+        app.next_track().await.unwrap();
+        assert_eq!(app.state.read().await.queue_position, Some(0));
     }
 
     #[tokio::test]

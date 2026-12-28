@@ -373,7 +373,7 @@ impl App {
     }
 
     /// Stop at the end of the queue, keeping the queue
-    async fn stop_at_end(&mut self, message: Option<&str>) {
+    pub(super) async fn stop_at_end(&mut self, message: Option<&str>) {
         let _ = self.audio_stop();
         let mut state = self.state.write().await;
         state.now_playing.state = PlaybackState::Stopped;
@@ -523,6 +523,7 @@ impl App {
         let next_after_removed = state.next_after_removed;
         let connected = state.connected;
         let playing_radio = state.playing_radio;
+        let repeat = state.config.repeat_queue;
         drop(state);
 
         if queue_len == 0 {
@@ -540,7 +541,11 @@ impl App {
             return Ok(());
         };
 
-        let Some(next_pos) = self.find_next_playable_position_from(start).await else {
+        let mut next_pos = self.find_next_playable_position_from(start).await;
+        if next_pos.is_none() && repeat {
+            next_pos = self.find_next_playable_position_from(0).await;
+        }
+        let Some(next_pos) = next_pos else {
             info!("No more playable songs in the queue");
             let message = if start >= queue_len {
                 None

@@ -16,6 +16,9 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 pub(super) enum AppEvent {
     PlayAlbum { request: u64, name: String, songs: Vec<Child> },
     CacheSongs(Vec<Child>),
+    /// Replace the queue and play it
+    #[cfg(feature = "gui")]
+    PlaySongs { request: u64, name: String, songs: Vec<Child> },
 }
 
 impl App {
@@ -32,6 +35,16 @@ impl App {
                         state.artists.songs = songs;
                         state.artists.selected_song = Some(0);
                         state.artists.focus = 1;
+                    }
+                    let _ = self.play_queue_position(0).await;
+                }
+                #[cfg(feature = "gui")]
+                AppEvent::PlaySongs { request, name, songs } => {
+                    if request != self.play_request { continue; }
+                    {
+                        let mut state = self.state.write().await;
+                        state.notify(format!("Playing: {} ({} songs)", name, songs.len()));
+                        state.queue = songs;
                     }
                     let _ = self.play_queue_position(0).await;
                 }

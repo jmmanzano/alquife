@@ -8,6 +8,7 @@ Alquife is a fork of [Ferrosonic](https://github.com/aarondill/ferrosonic) with 
 
 - **FFmpeg audio playback** - High-quality audio streaming on Windows and Linux
 - **Artist/album browser** - Tree-based navigation with artist and album listings
+- **Winamp look** - Optional graphical window that uses classic Winamp skins (`alquife gui`)
 - **Playlists** - Browse and play server playlists with shuffle
 - **Internet radio** - Play radio stations configured on your Subsonic server
 - **Queue management** - Add, remove, reorder, shuffle, and skip low-rated songs
@@ -98,7 +99,31 @@ Requires: Rust toolchain, pkg-config, OpenSSL dev headers, and D-Bus dev headers
 alquife                    # Run with default config
 alquife -c config.toml     # Custom config file
 alquife -v                 # Verbose logging
+alquife gui                # Graphical window with a Winamp skin
+alquife gui --skin my.wsz  # Try a skin without installing it
 ```
+
+Only one copy of Alquife can be open at a time, because the terminal and the window share the same queue.
+
+## Graphical window
+
+`alquife gui` opens a player that looks like Winamp 2, with the main panel, the equalizer and the playlist in one window. The first time, it offers to download the classic Winamp 2.91 skin; skins are not included in Alquife.
+
+- **Other skins**: open the menu (top left corner) and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Modern `.wal` skins are not supported.
+- **Size**: the menu offers 1x to 4x, and the middle button of the title bar changes it. Drag the bottom right corner of the playlist to make it taller. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
+- **Library, radios, server and sound output**: press the eject button, **ADD** in the playlist, or `L`.
+- **Equalizer**: moving a slider saves the result in a preset called `Custom`; your other presets are not modified. The sliders cover ±20 dB and Alquife's own bands: place the pointer over one to see its real frequency.
+
+| Key | Action |
+|---|---|
+| `Z` / `X` / `C` / `V` / `B` | Previous / Play / Pause / Stop / Next |
+| `↑/↓` | Volume |
+| `←/→` | Seek ±5s |
+| `Enter` / `Del` | Play / remove the selected songs |
+| `Ctrl+A` | Select the whole playlist |
+| `L` | Library |
+
+To build Alquife without the window, use `cargo build --release --no-default-features`.
 
 ## Configuration
 

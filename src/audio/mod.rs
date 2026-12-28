@@ -1,6 +1,7 @@
 //! Audio playback module
 
 pub mod ffmpeg;
+pub mod tap;
 pub mod pipewire;
 pub mod sinks;
 

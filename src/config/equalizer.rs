@@ -9,7 +9,7 @@ use crate::config::paths;
 
 /// Fixed center frequencies for a 10-band equalizer.
 pub const EQ_BANDS_HZ: [u32; 10] = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-/// Fixed preamp applied before band filters to keep headroom and reduce clipping.
+/// Default preamp applied before band filters to keep headroom and reduce clipping.
 pub const EQ_PREAMP_DB: f32 = -5.0;
 
 /// A single equalizer preset loaded from JSON.
@@ -29,9 +29,9 @@ impl EqualizerPreset {
     }
 
     /// Build an FFmpeg-compatible 10-band equalizer chain.
-    pub fn ffmpeg_filter_chain(&self) -> String {
+    pub fn ffmpeg_filter_chain(&self, preamp_db: f32) -> String {
         let mut filters = Vec::with_capacity(EQ_BANDS_HZ.len() + 1);
-        filters.push(format!("volume={:.1}dB", EQ_PREAMP_DB));
+        filters.push(format!("volume={:.1}dB", preamp_db));
         filters.extend(
             EQ_BANDS_HZ
                 .iter()

@@ -103,24 +103,7 @@ impl App {
                 }
             }
             KeyCode::Char('r') => {
-                // Shuffle queue
-                use rand::seq::SliceRandom;
-                let mut rng = rand::rng();
-
-                if let Some(pos) = state.queue_position {
-                    // Keep current song in place, shuffle the rest
-                    if pos < state.queue.len() {
-                        let current = state.queue.remove(pos);
-                        state.queue.shuffle(&mut rng);
-                        state.queue.insert(0, current);
-                        state.queue_position = Some(0);
-                    }
-                } else {
-                    state.queue.shuffle(&mut rng);
-                    // Every song is ahead now, whatever was removed before
-                    state.next_after_removed = state.next_after_removed.map(|_| 0);
-                }
-                state.notify("Queue shuffled");
+                state.shuffle_queue();
             }
             KeyCode::Char('f') => {
                 // Increase minimum playback rating filter (wrap 5 -> 0)

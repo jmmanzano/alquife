@@ -23,17 +23,18 @@ impl App {
     }
 
     pub(super) async fn apply_equalizer_from_state(&mut self) {
-        let (enabled, preset, playing_radio) = {
+        let (enabled, preset, preamp, playing_radio) = {
             let state = self.state.read().await;
             (
                 state.settings_state.equalizer_enabled,
                 state.settings_state.current_equalizer_preset().clone(),
+                state.config.equalizer_preamp,
                 state.playing_radio,
             )
         };
 
         let filter = if enabled {
-            Some(preset.ffmpeg_filter_chain())
+            Some(preset.ffmpeg_filter_chain(preamp))
         } else {
             None
         };

@@ -42,6 +42,17 @@ pub fn equalizer_presets_dir() -> Option<PathBuf> {
     config_dir().map(|p| p.join("equalizer"))
 }
 
+/// Folder of the graphical interface skins (.wsz)
+#[cfg(feature = "gui")]
+pub fn skins_dir() -> Option<PathBuf> {
+    config_dir().map(|p| p.join("skins"))
+}
+
+/// File locked while alquife is open, since every copy saves the same queue
+pub fn lock_file() -> Option<PathBuf> {
+    config_dir().map(|p| p.join("alquife.lock"))
+}
+
 /// Get the log file path
 #[allow(dead_code)]
 pub fn log_file() -> Option<PathBuf> {

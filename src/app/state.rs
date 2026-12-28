@@ -640,6 +640,22 @@ impl AppState {
         Some(song)
     }
 
+    /// Shuffle the queue, with the current song first
+    pub fn shuffle_queue(&mut self) {
+        use rand::seq::SliceRandom;
+        let mut rng = rand::rng();
+        let current = self.queue_position.filter(|&pos| pos < self.queue.len()).map(|pos| self.queue.remove(pos));
+        self.queue.shuffle(&mut rng);
+        if let Some(current) = current {
+            self.queue.insert(0, current);
+            self.queue_position = Some(0);
+        } else {
+            // Every song is ahead now, whatever was removed before
+            self.next_after_removed = self.next_after_removed.map(|_| 0);
+        }
+        self.notify("Queue shuffled");
+    }
+
     /// Correct the duration of a song once its real length is known
     pub fn correct_duration(&mut self, song_id: &str, seconds: f64) {
         let rounded = Some(seconds.round() as i32);

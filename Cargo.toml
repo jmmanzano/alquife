@@ -36,7 +36,7 @@ urlencoding = "2.1.3"
 md5 = "0.8.0"
 rand = "0.10.0"
 unicode-width = "0.2.2"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 
 # Logging
 tracing = "0.1.44"
@@ -67,6 +67,15 @@ chrono = "0.4"
 # Temporary files for updates
 tempfile = "3.8"
 
+# Graphical interface (alquife gui)
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts", "clipboard"] }
+zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
+
+[features]
+default = ["gui"]
+# Without it only the terminal interface is built
+gui = ["dep:eframe", "dep:zip"]
+
 [profile.release]
 lto = true
 codegen-units = 1
@@ -86,8 +95,11 @@ tempfile = "3.27.0"
 
 [package.metadata.deb]
 depends = "$auto, ffmpeg"
+# Loaded at run time by the graphical interface
+recommends = "libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0"
 assets = [
     ["target/release/alquife", "usr/bin/alquife", "755"],
     ["packaging/debian/alquife.desktop", "usr/share/applications/alquife.desktop", "644"],
+    ["packaging/debian/alquife-gui.desktop", "usr/share/applications/alquife-gui.desktop", "644"],
     ["icons/alquife.png", "usr/share/icons/hicolor/256x256/apps/alquife.png", "644"],
 ]
