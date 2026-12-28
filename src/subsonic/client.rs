@@ -1,5 +1,7 @@
 //! Subsonic API client
 
+use std::time::Duration;
+
 use reqwest::Client;
 use tracing::{debug, info};
 use url::Url;
@@ -12,6 +14,11 @@ use crate::error::SubsonicError;
 const CLIENT_NAME: &str = "alquife-rs";
 /// API version we support
 const API_VERSION: &str = "1.16.1";
+
+/// Time allowed for requests that may return a lot of data. They run in the background.
+const LIBRARY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Time allowed for the rest
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Subsonic API client
 #[derive(Clone)]
@@ -29,11 +36,16 @@ pub struct SubsonicClient {
 impl SubsonicClient {
     /// Create a new Subsonic client
     pub fn new(base_url: &str, username: &str, password: &str) -> Result<Self, SubsonicError> {
-        let base_url = Url::parse(base_url)?;
+        let mut base_url = Url::parse(base_url)?;
+        // Without the final slash, `join` would drop the last part of the path
+        if !base_url.path().ends_with('/') {
+            let path = format!("{}/", base_url.path());
+            base_url.set_path(&path);
+        }
 
         let http = Client::builder()
             .user_agent(CLIENT_NAME)
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(DEFAULT_TIMEOUT)
             .build()
             .map_err(SubsonicError::Http)?;
 
@@ -79,7 +91,7 @@ impl SubsonicClient {
     }
 
     /// Make an API request and parse the response
-    async fn request<T>(&self, endpoint: &str) -> Result<T, SubsonicError>
+    async fn request<T>(&self, endpoint: &str, timeout: Duration) -> Result<T, SubsonicError>
     where
         T: serde::de::DeserializeOwned,
     {
@@ -89,7 +101,7 @@ impl SubsonicClient {
             url.as_str().split('?').next().unwrap_or("")
         );
 
-        let response = self.http.get(url).send().await?;
+        let response = self.http.get(url).timeout(timeout).send().await?;
         let text = response.text().await?;
 
         let parsed: SubsonicResponse<T> = serde_json::from_str(&text)
@@ -142,7 +154,7 @@ impl SubsonicClient {
 
     /// Get all artists
     pub async fn get_artists(&self) -> Result<Vec<Artist>, SubsonicError> {
-        let data: ArtistsData = self.request("getArtists").await?;
+        let data: ArtistsData = self.request("getArtists", LIBRARY_TIMEOUT).await?;
 
         let artists: Vec<Artist> = data
             .artists
@@ -160,7 +172,7 @@ impl SubsonicClient {
         let url = self.build_url(&format!("getArtist?id={}", id))?;
         debug!("Fetching artist: {}", id);
 
-        let response = self.http.get(url).send().await?;
+        let response = self.http.get(url).timeout(LIBRARY_TIMEOUT).send().await?;
         let text = response.text().await?;
 
         let parsed: SubsonicResponse<ArtistData> = serde_json::from_str(&text)
@@ -201,7 +213,7 @@ impl SubsonicClient {
         let url = self.build_url(&format!("getAlbum?id={}", id))?;
         debug!("Fetching album: {}", id);
 
-        let response = self.http.get(url).send().await?;
+        let response = self.http.get(url).timeout(LIBRARY_TIMEOUT).send().await?;
         let text = response.text().await?;
 
         let parsed: SubsonicResponse<AlbumData> = serde_json::from_str(&text)
@@ -244,7 +256,7 @@ impl SubsonicClient {
 
     /// Get all playlists
     pub async fn get_playlists(&self) -> Result<Vec<Playlist>, SubsonicError> {
-        let data: PlaylistsData = self.request("getPlaylists").await?;
+        let data: PlaylistsData = self.request("getPlaylists", LIBRARY_TIMEOUT).await?;
         let playlists = data.playlists.playlist;
         debug!("Fetched {} playlists", playlists.len());
         Ok(playlists)
@@ -255,7 +267,7 @@ impl SubsonicClient {
         let url = self.build_url(&format!("getPlaylist?id={}", id))?;
         debug!("Fetching playlist: {}", id);
 
-        let response = self.http.get(url).send().await?;
+        let response = self.http.get(url).timeout(LIBRARY_TIMEOUT).send().await?;
         let text = response.text().await?;
 
         let parsed: SubsonicResponse<PlaylistData> = serde_json::from_str(&text).map_err(|e| {
@@ -299,7 +311,7 @@ impl SubsonicClient {
     /// Get similar songs for a given song ID
     pub async fn get_similar_songs(&self, id: &str, count: usize) -> Result<Vec<Child>, SubsonicError> {
         let data: SimilarSongsData = self
-            .request(&format!("getSimilarSongs2?id={}&count={}", id, count))
+            .request(&format!("getSimilarSongs2?id={}&count={}", id, count), LIBRARY_TIMEOUT)
             .await?;
         Ok(data.similar_songs.song)
     }
@@ -340,7 +352,7 @@ impl SubsonicClient {
     ///
     /// Returns the full URL with authentication that can be passed to FFmpeg
     pub async fn get_internet_radio_stations(&self) -> Result<Vec<InternetRadioStation>, SubsonicError> {
-        let data: InternetRadioStationsData = self.request("getInternetRadioStations").await?;
+        let data: InternetRadioStationsData = self.request("getInternetRadioStations", DEFAULT_TIMEOUT).await?;
         let stations = data.internet_radio_stations.internet_radio_station;
         debug!("Fetched {} internet radio stations", stations.len());
         Ok(stations)
@@ -395,20 +407,20 @@ impl SubsonicClient {
         tracing::debug!("Adding homepageUrl parameter: '{}'", home_page_value);
         url.query_pairs_mut().append_pair("homepageUrl", home_page_value);
 
-        tracing::debug!("API call URL: {}", url.as_str());
-
         let response: SubsonicResponse<PingData> = self.http.post(url)
             .send()
             .await
             .map_err(|e| {
+                let e = SubsonicError::from(e);
                 tracing::error!("Failed to create radio station: {}", e);
-                SubsonicError::Http(e)
+                e
             })?
             .json()
             .await
             .map_err(|e| {
+                let e = SubsonicError::from(e);
                 tracing::error!("Failed to parse radio station response: {}", e);
-                SubsonicError::Http(e)
+                e
             })?;
 
         if response.subsonic_response.status != "ok" {
@@ -465,20 +477,20 @@ impl SubsonicClient {
         tracing::debug!("Adding homepageUrl parameter: '{}'", home_page_value);
         url.query_pairs_mut().append_pair("homepageUrl", home_page_value);
 
-        tracing::debug!("API call URL: {}", url.as_str());
-
         let response: SubsonicResponse<PingData> = self.http.post(url)
             .send()
             .await
             .map_err(|e| {
+                let e = SubsonicError::from(e);
                 tracing::error!("Failed to update radio station: {}", e);
-                SubsonicError::Http(e)
+                e
             })?
             .json()
             .await
             .map_err(|e| {
+                let e = SubsonicError::from(e);
                 tracing::error!("Failed to parse radio station response: {}", e);
-                SubsonicError::Http(e)
+                e
             })?;
 
         if response.subsonic_response.status != "ok" {
@@ -521,14 +533,13 @@ impl SubsonicClient {
             .append_pair("f", "json")
             .append_pair("id", id);
 
-        tracing::debug!("API call URL: {}", url.as_str());
-
         self.http.post(url)
             .send()
             .await
             .map_err(|e| {
+                let e = SubsonicError::from(e);
                 tracing::error!("Failed to delete radio station: {}", e);
-                SubsonicError::Http(e)
+                e
             })?;
 
         tracing::info!("Deleted internet radio station: {}", id);
@@ -550,6 +561,27 @@ mod tests {
                 .query_pairs()
                 .find(|(k, _)| k == "id")
                 .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn server_path_is_kept_with_or_without_final_slash() {
+        for (base, expected) in [
+            ("https://example.com", "/rest/ping"),
+            ("https://example.com/navidrome", "/navidrome/rest/ping"),
+            ("https://example.com/navidrome/", "/navidrome/rest/ping"),
+        ] {
+            let client = SubsonicClient::new(base, "u", "p").unwrap();
+            assert_eq!(client.build_url("ping").unwrap().path(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn network_errors_do_not_show_the_credentials() {
+        let client = SubsonicClient::new("http://127.0.0.1:1", "ana", "secret").unwrap();
+        for error in [client.ping().await.unwrap_err(), client.get_album("1").await.unwrap_err()] {
+            let text = format!("{error} {error:?}");
+            assert!(!text.contains("t=") && !text.contains("ana"), "{text}");
         }
     }
 

@@ -45,24 +45,7 @@ impl App {
                             if was_expanded {
                                 state.artists.expanded.remove(&artist_id);
                             } else if !state.artists.albums_cache.contains_key(&artist_id) {
-                                drop(state);
-                                if let Some(ref client) = self.subsonic {
-                                    match client.get_artist(&artist_id).await {
-                                        Ok((_artist, albums)) => {
-                                            let mut state = self.state.write().await;
-                                            let count = albums.len();
-                                            state.artists.albums_cache.insert(artist_id.clone(), albums);
-                                            state.artists.expanded.insert(artist_id);
-                                            tracing::info!("Loaded {} albums for {}", count, artist_name);
-                                        }
-                                        Err(e) => {
-                                            let mut state = self.state.write().await;
-                                            state.notify_error(format!("Failed to load: {}", e));
-                                        }
-                                    }
-                                }
-                                self.last_click = Some((x, y, std::time::Instant::now()));
-                                return Ok(());
+                                self.expand_artist(artist_id, artist_name);
                             } else {
                                 state.artists.expanded.insert(artist_id);
                             }
@@ -72,45 +55,7 @@ impl App {
                             let album_name = album.name.clone();
                             drop(state);
 
-                            if let Some(ref client) = self.subsonic {
-                                match client.get_album(&album_id).await {
-                                    Ok((_album, songs)) => {
-                                        if songs.is_empty() {
-                                            let mut state = self.state.write().await;
-                                            state.notify_error("Album has no songs");
-                                            self.last_click = Some((x, y, std::time::Instant::now()));
-                                            return Ok(());
-                                        }
-
-                                        let first_song = songs[0].clone();
-
-                                        let mut state = self.state.write().await;
-                                        let count = songs.len();
-                                        state.queue.clear();
-                                        state.queue.extend(songs.clone());
-                                        state.queue_position = Some(0);
-                                        state.artists.songs = songs;
-                                        state.artists.selected_song = Some(0);
-                                        state.artists.focus = 1;
-                                        state.now_playing.song = Some(first_song.clone());
-                                        state.now_playing.state = PlaybackState::Playing;
-                                        state.now_playing.position = 0.0;
-                                        state.now_playing.duration = first_song.duration.unwrap_or(0) as f64;
-                                        state.now_playing.sample_rate = None;
-                                        state.now_playing.bit_depth = None;
-                                        state.now_playing.format = None;
-                                        state.now_playing.channels = None;
-                                        state.notify(format!("Playing album: {} ({} songs)", album_name, count));
-                                        drop(state);
-
-                                        self.play_queue_position(0).await?;
-                                    }
-                                    Err(e) => {
-                                        let mut state = self.state.write().await;
-                                        state.notify_error(format!("Failed to load album: {}", e));
-                                    }
-                                }
-                            }
+                            self.play_album(album_id, album_name).await;
                             self.last_click = Some((x, y, std::time::Instant::now()));
                             return Ok(());
                         }
@@ -119,14 +64,7 @@ impl App {
                     // First click on album: preview songs in right pane
                     if let TreeItem::Album { album } = &tree_items[item_index] {
                         let album_id = album.id.clone();
-                        drop(state);
-                        if let Some(ref client) = self.subsonic {
-                            if let Ok((_album, songs)) = client.get_album(&album_id).await {
-                                let mut state = self.state.write().await;
-                                state.artists.songs = songs;
-                                state.artists.selected_song = Some(0);
-                            }
-                        }
+                        self.preview_album(&mut state, album_id);
                         self.last_click = Some((x, y, std::time::Instant::now()));
                         return Ok(());
                     }
@@ -153,15 +91,6 @@ impl App {
                     let songs = state.artists.songs.clone();
                     state.queue.clear();
                     state.queue.extend(songs);
-                    state.queue_position = Some(item_index);
-                    state.now_playing.song = Some(song.clone());
-                    state.now_playing.state = PlaybackState::Playing;
-                    state.now_playing.position = 0.0;
-                    state.now_playing.duration = song.duration.unwrap_or(0) as f64;
-                    state.now_playing.sample_rate = None;
-                    state.now_playing.bit_depth = None;
-                    state.now_playing.format = None;
-                    state.now_playing.channels = None;
                     state.notify(format!("Playing: {}", song.title));
                     drop(state);
 

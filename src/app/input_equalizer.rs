@@ -282,7 +282,7 @@ impl App {
         // Save config to disk after normal-mode changes
         if should_save_config {
             let state = self.state.read().await;
-            if let Err(e) = state.config.save_default() {
+            if let Err(e) = state.config.save() {
                 drop(state);
                 let mut state = self.state.write().await;
                 state.notify_error(format!("Failed to save config: {}", e));

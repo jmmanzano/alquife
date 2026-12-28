@@ -4,7 +4,8 @@ pub mod paths;
 pub mod equalizer;
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
 use crate::error::ConfigError;
@@ -54,6 +55,39 @@ pub struct Config {
     pub cache_size_gb: u8,
     #[serde(rename = "RadioBrowserEnabled", default)]
     pub radio_browser_enabled: bool,
+    /// Gain in dB applied before the equalizer bands
+    #[serde(rename = "EqualizerPreamp", default = "Config::default_equalizer_preamp")]
+    pub equalizer_preamp: f32,
+    /// Start the queue again when it ends
+    #[serde(rename = "RepeatQueue", default)]
+    pub repeat_queue: bool,
+    /// Graphical interface: file name of the skin, inside the skins folder (empty = the one of Alquife)
+    #[serde(rename = "GuiSkin", default)]
+    pub gui_skin: String,
+    /// Graphical interface: size of each skin pixel (0 = choose it from the screen)
+    #[serde(rename = "GuiScale", default)]
+    pub gui_scale: u8,
+    /// Graphical interface: size of each skin pixel the last time, to open the window with it
+    #[serde(rename = "GuiUnit", default)]
+    pub gui_unit: f32,
+    /// Graphical interface: Winamp panels instead of the look of the library
+    #[serde(rename = "GuiClassic", default)]
+    pub gui_classic: bool,
+    /// Graphical interface: size of the window, in skin pixels (0 = default)
+    #[serde(rename = "GuiWidth", default)]
+    pub gui_width: u32,
+    #[serde(rename = "GuiHeight", default)]
+    pub gui_height: u32,
+    #[serde(rename = "GuiShowEqualizer", default = "Config::default_true")]
+    pub gui_show_equalizer: bool,
+    #[serde(rename = "GuiShowPlaylist", default = "Config::default_true")]
+    pub gui_show_playlist: bool,
+    /// Graphical interface: height of the playlist, in skin pixels
+    #[serde(rename = "GuiPlaylistHeight", default)]
+    pub gui_playlist_height: u32,
+    /// File this config was loaded from, where changes are saved (None = default location)
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
 }
 
 fn deserialize_cache_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
@@ -71,7 +105,10 @@ impl Default for Config {
             theme: String::new(), non_stop_mode: false, audio_backend: String::new(),
             equalizer_enabled: false, equalizer_preset: String::new(),
             notifications_enabled: false, audio_output_device: None,
-            auto_update_enabled: false, show_cover_art: true, cache_size_gb: 1, radio_browser_enabled: false,
+            auto_update_enabled: false, show_cover_art: true, cache_size_gb: 1, radio_browser_enabled: false, path: None,
+            equalizer_preamp: equalizer::EQ_PREAMP_DB, repeat_queue: false, gui_skin: String::new(), gui_scale: 0, gui_unit: 0.0,
+            gui_classic: false, gui_width: 0, gui_height: 0,
+            gui_show_equalizer: true, gui_show_playlist: true, gui_playlist_height: 0,
         }
     }
 }
@@ -80,6 +117,10 @@ impl Config {
     fn default_equalizer_preset() -> String {
         "Flat".to_string()
     }
+
+    fn default_true() -> bool { true }
+
+    fn default_equalizer_preamp() -> f32 { equalizer::EQ_PREAMP_DB }
 
     fn default_auto_update() -> bool {
         true
@@ -119,15 +160,38 @@ impl Config {
         }
 
         let contents = std::fs::read_to_string(path)?;
-        let config: Config = toml::from_str(&contents)?;
+        let mut config: Config = toml::from_str(&contents)?;
+        config.path = Some(path.to_path_buf());
 
         debug!("Config loaded successfully");
         Ok(config)
     }
 
-    /// Save config to the default location
-    pub fn save_default(&self) -> Result<(), ConfigError> {
-        let path = paths::config_file().ok_or_else(|| ConfigError::NotFound {
+    /// Load the default config, keeping a copy of a file that cannot be read so that
+    /// saving the settings later does not destroy it. Returns the message to show.
+    pub fn load_default_or_backup() -> (Self, Option<String>) {
+        match Self::load_default() {
+            Ok(config) => (config, None),
+            Err(e) => {
+                warn!("Could not load the config: {}", e);
+                let message = match paths::config_file().map(|path| Self::back_up(&path)) {
+                    Some(Ok(copy)) => format!("Invalid config, using defaults. Your file was copied to {}", copy.display()),
+                    _ => format!("Invalid config, using defaults: {}", e),
+                };
+                (Self::new(), Some(message))
+            }
+        }
+    }
+
+    fn back_up(path: &Path) -> std::io::Result<PathBuf> {
+        let copy = path.with_extension("toml.invalid");
+        std::fs::copy(path, &copy)?;
+        Ok(copy)
+    }
+
+    /// Save config to the file it was loaded from, or to the default location
+    pub fn save(&self) -> Result<(), ConfigError> {
+        let path = self.path.clone().or_else(paths::config_file).ok_or_else(|| ConfigError::NotFound {
             path: "default config location".to_string(),
         })?;
 
@@ -146,7 +210,15 @@ impl Config {
         }
 
         let contents = toml::to_string_pretty(self)?;
-        std::fs::write(path, contents)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(path)?;
+        // The file holds the password: only its owner may read it, even if it already existed
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        file.write_all(contents.as_bytes())?;
 
         info!("Config saved to {}", path.display());
         Ok(())
@@ -207,6 +279,32 @@ Password = "testpass"
         assert_eq!(config.username, "testuser");
         assert_eq!(config.password, "testpass");
         assert!(config.show_cover_art);
+    }
+
+    #[test]
+    fn saves_to_the_file_it_was_loaded_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.toml");
+        std::fs::write(&path, "Username = \"ana\"").unwrap();
+        let mut config = Config::load_from_file(&path).unwrap();
+        config.theme = "Nord".into();
+        config.save().unwrap();
+        let saved = Config::load_from_file(&path).unwrap();
+        assert_eq!((saved.username.as_str(), saved.theme.as_str()), ("ana", "Nord"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn invalid_file_is_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "CacheSizeGB = 9").unwrap();
+        let copy = Config::back_up(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "CacheSizeGB = 9");
     }
 
     #[test]

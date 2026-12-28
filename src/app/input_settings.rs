@@ -69,7 +69,7 @@ impl App {
                         state.settings_state.auto_update_enabled = !state.settings_state.auto_update_enabled;
                         state.config.auto_update_enabled = state.settings_state.auto_update_enabled;
                         let status = if state.settings_state.auto_update_enabled { "On" } else { "Off" };
-                        state.notify(format!("Auto-update: {}", status));
+                        state.notify(format!("Update notices: {}", status));
                         config_changed = true;
                     }
                     6 => {
@@ -133,7 +133,7 @@ impl App {
                             state.settings_state.auto_update_enabled = !state.settings_state.auto_update_enabled;
                             state.config.auto_update_enabled = state.settings_state.auto_update_enabled;
                             let status = if state.settings_state.auto_update_enabled { "On" } else { "Off" };
-                            state.notify(format!("Auto-update: {}", status));
+                            state.notify(format!("Update notices: {}", status));
                             config_changed = true;
                         }
                         6 => {
@@ -204,7 +204,7 @@ impl App {
             }
             // Save config
             let state = self.state.read().await;
-            if let Err(e) = state.config.save_default() {
+            if let Err(e) = state.config.save() {
                 drop(state);
                 let mut state = self.state.write().await;
                 state.notify_error(format!("Failed to save: {}", e));

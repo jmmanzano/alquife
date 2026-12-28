@@ -1,7 +1,7 @@
 //! Shared application state
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 use ratatui::layout::Rect;
@@ -163,6 +163,8 @@ pub struct ArtistsState {
     pub filter_active: bool,
     /// Focus: 0 = tree, 1 = songs
     pub focus: usize,
+    /// Latest album preview requested; older answers are ignored
+    pub preview_request: u64,
     /// Scroll offset for the tree list (set after render)
     pub tree_scroll_offset: usize,
     /// Scroll offset for the songs list (set after render)
@@ -483,6 +485,8 @@ pub struct Notification {
     pub message: String,
     pub is_error: bool,
     pub created_at: Instant,
+    /// How long it stays on screen
+    pub duration: Duration,
 }
 
 /// Cached layout rectangles from the last render, used for mouse hit-testing.
@@ -511,6 +515,10 @@ pub struct AppState {
     pub queue: Vec<Child>,
     /// Current position in queue
     pub queue_position: Option<usize>,
+    /// Where to continue when the song that is playing was removed from the queue
+    pub next_after_removed: Option<usize>,
+    /// Output volume (0-100)
+    pub volume: i32,
     /// Artists page state
     pub artists: ArtistsState,
     /// Queue page state
@@ -546,6 +554,7 @@ impl AppState {
         let audio_backend = AudioBackend::Ffmpeg;
         let mut state = Self {
             config: config.clone(),
+            volume: 100,
             ..Default::default()
         };
         // Initialize server page with current values
@@ -582,26 +591,92 @@ impl AppState {
 
     /// Show a notification
     pub fn notify(&mut self, message: impl Into<String>) {
+        self.notify_for(message, false, Duration::from_secs(2));
+    }
+
+    /// Show a notification for a given time
+    pub fn notify_for(&mut self, message: impl Into<String>, is_error: bool, duration: Duration) {
         self.notification = Some(Notification {
             message: message.into(),
-            is_error: false,
+            is_error,
             created_at: Instant::now(),
+            duration,
         });
+    }
+
+    /// Keep the queue selection inside the queue
+    pub fn clamp_queue_selection(&mut self) {
+        self.queue_state.selected = match self.queue.len() {
+            0 => None,
+            len => self.queue_state.selected.map(|i| i.min(len - 1)),
+        };
+    }
+
+    /// Position where "play next" inserts songs
+    pub fn next_insert_position(&self) -> usize {
+        self.queue_position.map(|p| p + 1).or(self.next_after_removed).unwrap_or(0).min(self.queue.len())
+    }
+
+    /// Remove a song from the queue. If it is the one playing, it keeps sounding and
+    /// playback continues later with the song that followed it.
+    pub fn remove_from_queue(&mut self, index: usize) -> Option<Child> {
+        if index >= self.queue.len() {
+            return None;
+        }
+        let song = self.queue.remove(index);
+        if let Some(pos) = self.queue_position {
+            if index < pos {
+                self.queue_position = Some(pos - 1);
+            } else if index == pos {
+                self.queue_position = None;
+                self.next_after_removed = Some(pos);
+            }
+        } else if let Some(next) = self.next_after_removed {
+            if index < next {
+                self.next_after_removed = Some(next - 1);
+            }
+        }
+        self.clamp_queue_selection();
+        Some(song)
+    }
+
+    /// Shuffle the queue, with the current song first
+    pub fn shuffle_queue(&mut self) {
+        use rand::seq::SliceRandom;
+        let mut rng = rand::rng();
+        let current = self.queue_position.filter(|&pos| pos < self.queue.len()).map(|pos| self.queue.remove(pos));
+        self.queue.shuffle(&mut rng);
+        if let Some(current) = current {
+            self.queue.insert(0, current);
+            self.queue_position = Some(0);
+        } else {
+            // Every song is ahead now, whatever was removed before
+            self.next_after_removed = self.next_after_removed.map(|_| 0);
+        }
+        self.notify("Queue shuffled");
+    }
+
+    /// Correct the duration of a song once its real length is known
+    pub fn correct_duration(&mut self, song_id: &str, seconds: f64) {
+        let rounded = Some(seconds.round() as i32);
+        for song in self.queue.iter_mut().filter(|s| s.id == song_id) {
+            song.duration = rounded;
+        }
+        if let Some(song) = self.now_playing.song.as_mut().filter(|s| s.id == song_id) {
+            song.duration = rounded;
+            self.now_playing.duration = seconds;
+        }
     }
 
     /// Show an error notification
     pub fn notify_error(&mut self, message: impl Into<String>) {
-        self.notification = Some(Notification {
-            message: message.into(),
-            is_error: true,
-            created_at: Instant::now(),
-        });
+        self.notify_for(message, true, Duration::from_secs(2));
     }
 
-    /// Check if notification should be auto-cleared (after 2 seconds)
+    /// Check if notification should be auto-cleared
     pub fn check_notification_timeout(&mut self) {
         if let Some(ref notif) = self.notification {
-            if notif.created_at.elapsed().as_secs() >= 2 {
+            if notif.created_at.elapsed() >= notif.duration {
                 self.notification = None;
             }
         }

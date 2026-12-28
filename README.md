@@ -1,23 +1,27 @@
 # Alquife
 
-A terminal-based Subsonic music client written in Rust, powered by FFmpeg. Works on Windows and Linux.
+A Subsonic music client written in Rust and powered by FFmpeg, with a terminal interface and a graphical window. Works on Windows and Linux.
 
-Alquife is a fork of [Ferrosonic](https://github.com/aarondill/ferrosonic) with enhanced FFmpeg audio playback, radio streaming support, and native Windows compilation.
+![Alquife in the terminal](screenshots/alquife.png)
+
+Alquife is a fork of [Ferrosonic](https://github.com/jaidaken/ferrosonic) with FFmpeg audio playback, a graphical window, radio streaming, and native Windows support. See the [changelog](CHANGELOG.md) for what is new in each version.
 
 ## Features
 
 - **FFmpeg audio playback** - High-quality audio streaming on Windows and Linux
 - **Artist/album browser** - Tree-based navigation with artist and album listings
+- **Graphical window** - Optional, compatible with classic Winamp skins (`alquife gui`)
+- **Equalizer** - Ready-made presets, and your own
 - **Playlists** - Browse and play server playlists with shuffle
-- **Internet radio** - Play radio stations configured on your Subsonic server
+- **Internet radio** - Play radio stations configured on your Subsonic server, or search for them in Radio Browser
 - **Queue management** - Add, remove, reorder, shuffle, and skip low-rated songs
 - **Offline song cache** - Automatically cache played songs or download selected songs and albums for offline playback
 - **Album covers** - Display the currently playing album's artwork alongside the queue
 - **Session persistence** - Restores queue and UI state between runs
-- **13 built-in themes** - Multiple dark and light themes (Monokai, Dracula, Nord, Catppuccin, etc.)
-- **Custom themes** - Create your own themes as TOML files in `~/.config/alquife/themes/`
+- **25 built-in themes** - Dark and light themes (Monokai, Dracula, Nord, Catppuccin, etc.)
+- **Custom themes** - Create your own themes as TOML files ([where to put them](#theme-not-applying))
 - **Mouse support** - Clickable navigation and progress bar seeking
-- **Desktop integration** - MPRIS2 media controls on Linux, keyboard media keys on Windows
+- **Desktop integration** - Song notifications, and MPRIS2 media controls on Linux
 - **Audio device selection** - Switch between speakers and Bluetooth devices (F8)
 - **Keyboard-driven** - Vim-style navigation (j/k) and arrow keys
 
@@ -36,12 +40,19 @@ Optional dependencies:
 Supports Arch, Fedora, and Debian/Ubuntu:
 
 ```bash
-curl -sSf https://raw.githubusercontent.com/jmmanzano/alquife/master/install.sh | sh
+curl -sSf https://raw.githubusercontent.com/jmmanzano/alquife/main/install.sh | sh
 ```
 
 ### Windows
 
-Once the package has been accepted into the WinGet community repository:
+Download `alquife-windows-x86_64-setup.exe` from
+[Releases](https://github.com/jmmanzano/alquife/releases) and run it. It installs
+Alquife for your user, without administrator rights, downloads FFmpeg if you do
+not have it, and adds the Start menu shortcuts. The installer is not signed, so
+Windows SmartScreen may show a warning the first time.
+
+Once the package has been accepted into the WinGet community repository, it can
+also be installed with:
 
 ```powershell
 winget install --id jmmanzano.Alquife --exact
@@ -49,20 +60,22 @@ winget install --id Gyan.FFmpeg --exact
 ```
 
 WinGet installs the portable command-line executable, not the shortcuts or FFmpeg
-installed by `install.bat`. Restart the terminal if the commands are not found.
-Until the WinGet submission is accepted, use the manual installation:
+added by the installer. Restart the terminal if the commands are not found.
+
+There is also a zip for a manual installation:
 
 1. Download `alquife-windows-x86_64.zip` from [Releases](https://github.com/jmmanzano/alquife/releases)
 2. Extract the zip
 3. Run `install.bat` (downloads and installs FFmpeg if needed)
-4. Launch Alquife from Start Menu or Desktop
+4. Launch Alquife from Start Menu or Desktop. These shortcuts open the terminal interface; for the window, run `alquife gui`
+
+The [installation guide](packaging/windows/INSTALL_GUIDE.md) (in Spanish) has the details, including how to uninstall.
 
 ### Linux Releases
 
 - **Binary**: `alquife-linux-x86_64`
 - **Debian package**: `.deb` with desktop integration
-- **APT repository**: after the repository has been configured and published,
-  install on amd64 Debian/Ubuntu systems with:
+- **APT repository**: on amd64 Debian/Ubuntu systems, install with:
 
 ```bash
 curl -fsSL https://jmmanzano.github.io/alquife-apt/key.gpg | sudo tee /usr/share/keyrings/alquife-archive-keyring.gpg >/dev/null
@@ -76,9 +89,7 @@ fingerprint before trusting it. Updates are installed with `sudo apt update &&
 sudo apt upgrade`. Packages are built on Ubuntu 22.04; older systems or other
 distributions may not satisfy their runtime library requirements.
 
-See [packaging documentation](packaging/RELEASING.md) for repository setup and
-WinGet submission. When using a package manager, disable Alquife's built-in
-automatic updater in Settings and use the package manager to update instead.
+When using a package manager, update through it. Alquife only shows a notice when a new version is available; turn it off in **F6 → Update notices**.
 
 ### Build from Source
 
@@ -89,19 +100,48 @@ cargo build --release
 sudo cp target/release/alquife /usr/local/bin/
 ```
 
-Requires: Rust toolchain, pkg-config, OpenSSL dev headers, and D-Bus dev headers (Linux).
+Requires the Rust toolchain. On Linux, also pkg-config and the development headers of OpenSSL, D-Bus and ALSA (`libssl-dev`, `libdbus-1-dev` and `libasound2-dev` on Debian/Ubuntu).
 
 ## Usage
 
 ```bash
-alquife                    # Run with default config
+alquife                    # Terminal interface
 alquife -c config.toml     # Custom config file
 alquife -v                 # Verbose logging
+alquife gui                # Graphical window, compatible with classic Winamp skins
+alquife gui --skin my.wsz  # Try a skin without installing it
+alquife --licenses         # Licenses of Alquife and of the software it includes
+alquife --version
 ```
+
+Only one copy of Alquife can be open at a time, because the terminal and the window share the same queue.
+
+## Graphical window
+
+`alquife gui` opens a window with the player, the equalizer and the playlist, with the skin of Alquife or with the frame, buttons and colors of any classic Winamp skin.
+
+- **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the skin of Alquife, or from the one of Winamp 2.91 if you add it with the name `base-2.91.wsz`. Modern `.wal` skins are not supported.
+- **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. It needs a classic skin, because the one of Alquife does not have them. To go back, open the menu in their top left corner.
+- **Size**: drag the bottom right corner. The menu also makes everything bigger, from 1x to 4x. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
+- **Minimize**: the button next to the close button. The music keeps playing.
+- **Library, radios, server and sound output**: press **Library** or `L`.
+- **Internet radio**: in the library, search stations by name, country or genre in [Radio Browser](https://www.radio-browser.info), play them, or add them to your server.
+- **Equalizer**: moving a slider saves the result in a preset called `Custom`; your other presets are not modified. The sliders cover ±20 dB and Alquife's own bands: place the pointer over one to see its real frequency.
+
+| Key | Action |
+|---|---|
+| `Z` / `X` / `C` / `V` / `B` | Previous / Play / Pause / Stop / Next |
+| `↑/↓` | Volume |
+| `←/→` | Seek ±5s |
+| `Enter` / `Del` | Play / remove the selected songs |
+| `Ctrl+A` | Select the whole playlist |
+| `L` | Library |
+
+To build Alquife without the window, use `cargo build --release --no-default-features`.
 
 ## Configuration
 
-Config file: `~/.config/alquife/config.toml`
+Config file: `~/.config/alquife/config.toml` on Linux, `%LOCALAPPDATA%\Alquife\config.toml` on Windows
 
 ```toml
 BaseURL = "https://your-subsonic-server.com"
@@ -112,9 +152,16 @@ NonStopMode = false
 AudioOutputDevice = ""
 ShowCoverArt = true
 CacheSizeGB = 1
+RadioBrowserEnabled = false
+EqualizerEnabled = false
+RepeatQueue = false
+Notifications = false
+AutoUpdateEnabled = true
 ```
 
-Configure server connection directly in Alquife (F5 - Server page).
+`AutoUpdateEnabled` only turns on the notice of new versions: Alquife never updates itself. The window also saves its skin and size here, in the settings that start with `Gui`.
+
+Configure the server connection directly in Alquife: page **F5** in the terminal, or **Library → Server** in the window.
 
 ### Album covers
 
@@ -144,6 +191,7 @@ To remove cached songs without changing the size limit, choose **F6 → Clear ca
 | `h` | Previous track |
 | `Shift+Left/Right` | Seek ±10s |
 | `t` | Cycle theme |
+| `Ctrl+R` | Refresh the library from the server |
 | `F1` | Artists |
 | `F2` | Queue |
 | `F3` | Playlists |
@@ -179,6 +227,7 @@ The left pane contains the queue; the right pane shows the currently playing alb
 | `J/K` | Move song up/down |
 | `r` | Shuffle queue |
 | `c` / `C` | Clear history / Clear queue |
+| `f` / `F` | Raise / lower the minimum rating to play (unrated songs always play) |
 | `0-5` | Rate song |
 | `Enter` | Play selected |
 | `D` | Download the selected song to the cache |
@@ -188,8 +237,11 @@ The left pane contains the queue; the right pane shows the currently playing alb
 
 | Key | Action |
 |---|---|
-| `↑/↓` or `←/→` | Navigate |
-| `e` | Add to queue |
+| `↑/↓` or `k/j` | Navigate |
+| `Tab` or `←/→` | Switch pane |
+| `e` | Add the playlist or the selected song to the queue |
+| `n` | Add the selected song as next |
+| `r` | Play the playlist shuffled |
 | `Enter` | Play |
 
 ### Radio (F4)
@@ -206,8 +258,23 @@ The setting is persisted as `RadioBrowserEnabled` in the configuration file.
 | `Tab` | Switch radio source (when Radio Browser is enabled) |
 | `/` | Search Radio Browser by name, country and/or genre |
 | `a` | Add a new server station, or save the selected Radio Browser result to the server |
+| `e` / `d` | Edit / delete the selected server station |
+| `r` | Refresh |
 | `Enter` | Play |
 | `s` | Stop |
+
+### Equalizer (F7)
+
+| Key | Action |
+|---|---|
+| `↑/↓` or `←/→` | Choose preset |
+| `Enter` / `Space` | Turn the equalizer on/off |
+| `e` | Edit the bands of the preset |
+| `n` | New preset, copied from the current one |
+| `R` | Rename preset |
+| `D` | Delete preset |
+
+While editing, `↑/↓` choose the band, `←/→` change it by 0.5 dB (2 dB with `Shift`), `0` sets it to zero, `r` resets the preset and `Esc` saves.
 
 ### Audio Devices (F8)
 
@@ -230,7 +297,13 @@ Alquife works with any Subsonic-compatible server:
 
 ## License
 
-Alquife is released under the MIT License.
+Alquife is released under the [MIT License](LICENSE). It contains code from [Ferrosonic](https://github.com/jaidaken/ferrosonic), also under the MIT License.
+
+The notices of the libraries and fonts included in the program are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), and `alquife --licenses` prints them. After changing the dependencies, update that file with `python3 packaging/third-party-licenses.py`.
+
+FFmpeg is a separate program with its own license, and is not part of Alquife.
+
+Alquife is not affiliated with or endorsed by Winamp or its owners. Winamp is a trademark of its respective owner, and is only mentioned to describe the format of the skins. Winamp skins are not included and belong to their authors; the skin of Alquife is original and part of the program.
 
 ## Contributing
 
@@ -251,7 +324,7 @@ Issues and pull requests welcome! Check out the [GitHub repository](https://gith
 ### Theme not applying
 Place custom theme TOML files in:
 - Linux: `~/.config/alquife/themes/`
-- Windows: `%APPDATA%\Alquife\themes\`
+- Windows: `%LOCALAPPDATA%\Alquife\themes\`
 
 ### Album cover looks pixelated
 

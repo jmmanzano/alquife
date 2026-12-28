@@ -2,8 +2,8 @@
 //! CPAL provides better control over hardware buffering to prevent underruns
 
 use std::io::{BufReader, Read};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, StreamConfig};
 use tracing::{debug, info, warn};
 
+use crate::audio::tap::SampleTap;
 use crate::error::AudioError;
 
 /// Shared state between ffmpeg decoder and audio stream
@@ -29,6 +30,10 @@ struct AudioState {
     should_stop: bool,
     /// Generation id to invalidate old decoder threads on track changes
     generation: u64,
+    /// Samples decoded since the stream started
+    produced: u64,
+    /// Whether FFmpeg reached the real end of the input without errors
+    completed: bool,
 }
 
 impl AudioState {
@@ -41,6 +46,8 @@ impl AudioState {
             finished: false,
             should_stop: false,
             generation: 0,
+            produced: 0,
+            completed: false,
         }
     }
 
@@ -57,6 +64,8 @@ impl AudioState {
         self.playing = true;
         self.finished = false;
         self.should_stop = false;
+        self.produced = 0;
+        self.completed = false;
         self.generation
     }
 
@@ -79,6 +88,7 @@ impl AudioState {
             self.write_pos = (self.write_pos + 1) % self.buffer.len();
             written += 1;
         }
+        self.produced += written as u64;
         written
     }
 
@@ -104,10 +114,48 @@ impl AudioState {
     }
 }
 
+/// FFmpeg process of the active decoder, shared so that it can be killed from outside
+type DecoderChild = Arc<Mutex<Option<Child>>>;
+
+/// A track waiting for ffprobe to report its format
+struct PendingLoad {
+    format: mpsc::Receiver<(u32, u16)>,
+    url: String,
+    position: f64,
+}
+
+/// Lower the opposite side of stereo audio
+fn apply_balance(samples: &mut [f32], channels: u16, balance: f32) {
+    if channels != 2 || balance == 0.0 {
+        return;
+    }
+    let (left, right) = ((1.0 - balance).min(1.0), (1.0 + balance).min(1.0));
+    for frame in samples.chunks_exact_mut(2) {
+        frame[0] *= left;
+        frame[1] *= right;
+    }
+}
+
+/// How long the buffer must stay empty before a track counts as finished, so that
+/// the samples already handed to the sound card are heard.
+const DRAIN_TIME: Duration = Duration::from_millis(150);
+
 pub struct FfmpegController {
     stream: Option<Stream>,
     audio_state: Arc<Mutex<AudioState>>,
-    decode_thread: Option<std::thread::JoinHandle<()>>,
+    decoder_child: DecoderChild,
+    pending: Option<PendingLoad>,
+    idle_since: Option<Instant>,
+    /// Position at which the current stream was started
+    stream_start: f64,
+    /// Output gain (f32 bits), read by the audio callback
+    volume: Arc<AtomicU32>,
+    /// Left/right balance (f32 bits), from -1.0 to 1.0
+    balance: Arc<AtomicU32>,
+    /// Latest samples played, for the spectrum analyzer
+    tap: Arc<SampleTap>,
+    /// Problem found while routing the stream, waiting to be shown
+    route_error: Arc<Mutex<Option<String>>>,
     paused: Arc<AtomicBool>,
     started: bool,
     start_time: Option<Instant>,
@@ -129,7 +177,14 @@ impl FfmpegController {
         Self {
             stream: None,
             audio_state: Arc::new(Mutex::new(AudioState::new(2097152))),
-            decode_thread: None,
+            decoder_child: Arc::default(),
+            pending: None,
+            idle_since: None,
+            stream_start: 0.0,
+            volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            balance: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            tap: Arc::default(),
+            route_error: Arc::default(),
             paused: Arc::new(AtomicBool::new(false)),
             started: false,
             start_time: None,
@@ -152,62 +207,75 @@ impl FfmpegController {
     }
 
     /// Probe the native sample rate and channel count of an audio URL using ffprobe.
-    /// Returns (sample_rate, channels), falling back to (48000, 2) on any failure.
-    fn probe_audio_format(url: &str) -> (u32, u16) {
-        let url_owned = url.to_string();
+    /// The result arrives through the channel: (48000, 2) on any failure.
+    fn probe_audio_format(url: &str) -> mpsc::Receiver<(u32, u16)> {
+        let url = url.to_string();
         let (tx, rx) = mpsc::channel();
-
         std::thread::spawn(move || {
-            let result = Command::new("ffprobe")
-                .args([
-                    "-v", "quiet",
-                    "-probesize", "65536",
-                    "-analyzeduration", "0",
-                    "-select_streams", "a:0",
-                    "-show_entries", "stream=sample_rate,channels",
-                    "-of", "json",
-                    "-i", &url_owned,
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output();
-
-            let format = match result {
-                Ok(out) if !out.stdout.is_empty() => {
-                    std::str::from_utf8(&out.stdout)
-                        .ok()
-                        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-                        .and_then(|json| {
-                            let streams = json["streams"].as_array()?;
-                            let stream = streams.first()?;
-                            let sr = stream["sample_rate"]
-                                .as_str()
-                                .and_then(|s| s.parse::<u32>().ok())
-                                .filter(|&r| r > 0 && r <= 384000)?;
-                            let ch = stream["channels"]
-                                .as_u64()
-                                .map(|c| c as u16)
-                                .filter(|&c| c > 0 && c <= 8)?;
-                            Some((sr, ch))
-                        })
-                        .unwrap_or((48000, 2))
-                }
-                _ => (48000, 2),
-            };
-
+            let format = Self::run_ffprobe(&url).unwrap_or_else(|| {
+                warn!("Could not detect the audio format, using 48000 Hz stereo");
+                (48000, 2)
+            });
             let _ = tx.send(format);
         });
+        rx
+    }
 
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok((sr, ch)) => {
-                info!("Probed audio stream: {} Hz / {} ch", sr, ch);
-                (sr, ch)
+    fn run_ffprobe(url: &str) -> Option<(u32, u16)> {
+        let mut child = Command::new("ffprobe")
+            .args([
+                "-v", "quiet",
+                "-probesize", "65536",
+                "-analyzeduration", "0",
+                "-select_streams", "a:0",
+                "-show_entries", "stream=sample_rate,channels",
+                "-of", "json",
+                "-i", url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(child.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
             }
-            Err(_) => {
-                warn!("ffprobe timed out — defaulting to 48000 Hz stereo");
-                (48000, 2)
-            }
+            std::thread::sleep(Duration::from_millis(5));
         }
+
+        let mut text = String::new();
+        child.stdout.take()?.read_to_string(&mut text).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let stream = json["streams"].as_array()?.first()?;
+        let rate = stream["sample_rate"].as_str()?.parse::<u32>().ok()
+            .filter(|&r| r > 0 && r <= 384000)?;
+        let channels = stream["channels"].as_u64().map(|c| c as u16)
+            .filter(|&c| c > 0 && c <= 8)?;
+        Some((rate, channels))
+    }
+
+    /// Real length of a local file, read from its packets. The duration in the
+    /// headers (and in the server's library) is only an estimate for some VBR files.
+    pub fn measure_duration(path: &std::path::Path) -> Option<f64> {
+        let output = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0"])
+            .arg(path)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines().rev().find_map(|line| {
+            let mut fields = line.split(',');
+            let start = fields.next()?.trim().parse::<f64>().ok()?;
+            let length = fields.next().and_then(|f| f.trim().parse::<f64>().ok()).unwrap_or(0.0);
+            Some(start + length)
+        })
     }
 
     pub fn check_available() -> bool {
@@ -222,7 +290,10 @@ impl FfmpegController {
 
     pub fn start(&mut self) -> Result<(), AudioError> {
         let host = cpal::default_host();
-        let device = if let Some(ref device_name) = self.selected_device_name {
+        // On Linux the selection is a PulseAudio/PipeWire sink, which ALSA does not
+        // list: the default device is opened and the stream is routed to the sink.
+        let selected = self.selected_device_name.as_ref().filter(|_| !cfg!(target_os = "linux"));
+        let device = if let Some(device_name) = selected {
             // Try to find the selected device by name
             match host.output_devices()
                 .ok()
@@ -278,35 +349,77 @@ impl FfmpegController {
         self.started
     }
 
-    /// Set the audio output device by name
-    pub fn set_audio_device(&mut self, device_name: Option<String>) {
+    /// Switch to another output device, keeping the track, position and pause state.
+    /// `restart` plays from the live point instead (radio streams).
+    pub fn switch_device(&mut self, device_name: Option<String>, restart: bool) -> Result<(), AudioError> {
         self.selected_device_name = device_name;
+        self.start()?;
+        self.reload(if restart { 0.0 } else { self.get_time_pos()? })
     }
 
-    /// Get the current audio device name
-    pub fn get_audio_device_name(&self) -> Option<String> {
-        self.selected_device_name.clone()
-    }
-
+    /// Start loading a track. Its format is detected in the background and the sound
+    /// starts from `poll`.
     pub fn loadfile(&mut self, url: &str) -> Result<(), AudioError> {
-        self.loadfile_at_position(url, 0.0)
-    }
-
-    fn loadfile_at_position(&mut self, url: &str, start_position: f64) -> Result<(), AudioError> {
-        // Signal previous decode thread to stop and detach it
-        {
-            let mut state = self.audio_state.lock().unwrap();
-            state.should_stop = true;
+        if self.device.is_none() {
+            return Err(AudioError::FfmpegError("Audio device not initialized".to_string()));
         }
-        let _ = self.decode_thread.take();
-
+        self.stop_current();
         info!("FFmpeg loading: {}", url.split('?').next().unwrap_or(url));
         self.current_url = Some(url.to_string());
+        self.paused.store(false, Ordering::SeqCst);
+        self.pending = Some(PendingLoad {
+            format: Self::probe_audio_format(url),
+            url: url.to_string(),
+            position: 0.0,
+        });
+        Ok(())
+    }
 
-        // Detect native audio format so we can play back without resampling
-        let (sample_rate, channels) = Self::probe_audio_format(url);
+    /// Whether a track is waiting for its format
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// Start the pending track once its format is known
+    pub fn poll(&mut self) -> Result<(), AudioError> {
+        let Some(pending) = &self.pending else { return Ok(()) };
+        let (sample_rate, channels) = match pending.format.try_recv() {
+            Ok(format) => format,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => (48000, 2),
+        };
+        info!("Audio stream: {} Hz / {} ch", sample_rate, channels);
         self.current_sample_rate = sample_rate;
         self.current_channels = channels;
+        let Some(PendingLoad { url, position, .. }) = self.pending.take() else { return Ok(()) };
+        self.start_stream(&url, position)
+    }
+
+    /// Restart the current track at `position`, playing or paused as it was
+    fn reload(&mut self, position: f64) -> Result<(), AudioError> {
+        if let Some(pending) = &mut self.pending {
+            pending.position = position;
+            self.accumulated_time = position;
+            return Ok(());
+        }
+        match self.current_url.clone() {
+            Some(url) => self.start_stream(&url, position),
+            None => Ok(()),
+        }
+    }
+
+    fn start_stream(&mut self, url: &str, start_position: f64) -> Result<(), AudioError> {
+        let result = self.try_start_stream(url, start_position);
+        if result.is_err() {
+            self.stop_current();
+        }
+        result
+    }
+
+    fn try_start_stream(&mut self, url: &str, start_position: f64) -> Result<(), AudioError> {
+        self.stop_decoder();
+        self.stream = None;
+        let (sample_rate, channels) = (self.current_sample_rate, self.current_channels);
 
         // Update CPAL config to match the detected format
         self.config = Some(StreamConfig {
@@ -341,26 +454,37 @@ impl FfmpegController {
         let audio_state = Arc::clone(&self.audio_state);
         let equalizer_filter = self.equalizer_filter.clone();
         let start_position = start_position.max(0.0);
+        self.decoder_child = Arc::default();
+        let decoder_child = Arc::clone(&self.decoder_child);
 
         // Start new decode thread
-        let decode_thread = std::thread::spawn(move || {
-            if let Err(e) = Self::decode_stream(
+        std::thread::spawn(move || {
+            let result = Self::decode_stream(
                 &url,
-                audio_state,
+                Arc::clone(&audio_state),
+                &decoder_child,
                 generation,
                 equalizer_filter,
                 start_position,
                 sample_rate,
                 channels,
-            ) {
-                warn!("FFmpeg decode error: {}", e);
+            );
+            let mut state = audio_state.lock().unwrap();
+            if state.generation == generation && !state.should_stop {
+                state.finished = true;
+                match result {
+                    Ok(()) => state.completed = true,
+                    Err(e) => warn!("FFmpeg decode error: {}", e),
+                }
             }
         });
-        
-        self.decode_thread = Some(decode_thread);
 
         let audio_state = Arc::clone(&self.audio_state);
         let paused = Arc::clone(&self.paused);
+        let volume = Arc::clone(&self.volume);
+        let balance = Arc::clone(&self.balance);
+        let tap = Arc::clone(&self.tap);
+        tap.reset(sample_rate);
 
         let stream = device
             .build_output_stream(
@@ -375,6 +499,13 @@ impl FfmpegController {
 
                     let mut state = audio_state.lock().unwrap();
                     let read = state.pop_samples(output);
+                    tap.push(&output[..read], channels as usize);
+                    let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                    if gain != 1.0 {
+                        output[..read].iter_mut().for_each(|sample| *sample *= gain);
+                    }
+
+                    apply_balance(&mut output[..read], channels, f32::from_bits(balance.load(Ordering::Relaxed)));
 
                     for i in read..output.len() {
                         output[i] = 0.0;
@@ -396,17 +527,43 @@ impl FfmpegController {
             .map_err(|e| AudioError::FfmpegError(format!("Failed to play stream: {}", e)))?;
 
         self.stream = Some(stream);
-        self.paused.store(false, Ordering::SeqCst);
-        self.start_time = Some(Instant::now());
+        self.start_time = (!self.paused.load(Ordering::SeqCst)).then(Instant::now);
         self.accumulated_time = start_position;
+        self.stream_start = start_position;
+        self.idle_since = None;
+        self.route_stream();
 
         debug!("FFmpeg playback started with CPAL");
         Ok(())
     }
 
+    /// Make sure the new stream reaches the selected sink, without blocking
+    #[cfg(target_os = "linux")]
+    fn route_stream(&self) {
+        let Some(sink) = self.selected_device_name.clone() else { return };
+        let route_error = Arc::clone(&self.route_error);
+        std::thread::spawn(move || {
+            let error = super::sinks::route_own_streams(&sink).err();
+            if let Some(e) = &error {
+                warn!("Could not route audio to '{}': {}", sink, e);
+            }
+            *route_error.lock().unwrap() = error;
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn route_stream(&self) {}
+
+    /// Problem found while routing the last stream, if any
+    pub fn route_error(&self) -> Option<String> {
+        self.route_error.lock().unwrap().clone()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn decode_stream(
         url: &str,
         audio_state: Arc<Mutex<AudioState>>,
+        decoder_child: &DecoderChild,
         generation: u64,
         equalizer_filter: Option<String>,
         start_position: f64,
@@ -457,6 +614,10 @@ impl FfmpegController {
             .take()
             .ok_or_else(|| "No stdout from ffmpeg".to_string())?;
 
+        // From here on the process is always killed and reaped, on every exit path
+        *decoder_child.lock().unwrap() = Some(child);
+        let _reaper = ChildReaper(decoder_child);
+
         let mut reader = BufReader::with_capacity(262144, stdout);
         let mut raw = [0u8; 131072];
         let mut decode_buffer = Vec::with_capacity(32768);
@@ -486,15 +647,10 @@ impl FfmpegController {
 
             let mut offset = 0usize;
             while offset < decode_buffer.len() {
-                // Check for stop signal before waiting
-                {
-                    let state = audio_state.lock().unwrap();
-                    if state.should_stop || state.generation != generation {
-                        return Ok(());
-                    }
-                }
-
                 let mut state = audio_state.lock().unwrap();
+                if state.should_stop || state.generation != generation {
+                    return Ok(());
+                }
                 let written = state.push_samples(&decode_buffer[offset..]);
                 drop(state);
 
@@ -506,13 +662,8 @@ impl FfmpegController {
             }
         }
 
-        {
-            let mut state = audio_state.lock().unwrap();
-            if state.generation == generation {
-                state.finished = true;
-            }
-        }
-
+        // The process may already have been taken and reaped by `stop_decoder`
+        let Some(mut child) = decoder_child.lock().unwrap().take() else { return Ok(()) };
         let status = child.wait().map_err(|e| format!("Failed to wait for ffmpeg: {}", e))?;
         if !status.success() {
             return Err(format!("FFmpeg failed to decode input (status {})", status));
@@ -531,12 +682,8 @@ impl FfmpegController {
         }
     }
 
-    fn stop_current(&mut self) {
-        if let Some(stream) = self.stream.take() {
-            let _ = stream.pause();
-        }
-        
-        // Signal decode thread to stop
+    /// Stop the decoder thread and its FFmpeg process, even if it is waiting for the network
+    fn stop_decoder(&mut self) {
         {
             let mut state = self.audio_state.lock().unwrap();
             state.should_stop = true;
@@ -544,11 +691,20 @@ impl FfmpegController {
             state.write_pos = 0;
             state.read_pos = 0;
             state.finished = true;
+            state.completed = false;
         }
-        let _ = self.decode_thread.take();
-        
+        reap(&self.decoder_child);
+    }
+
+    fn stop_current(&mut self) {
+        self.pending = None;
+        self.stream = None;
+        self.stop_decoder();
+        self.current_url = None;
+        self.paused.store(false, Ordering::SeqCst);
         self.start_time = None;
         self.accumulated_time = 0.0;
+        self.idle_since = None;
     }
 
     pub fn pause(&mut self) -> Result<(), AudioError> {
@@ -560,7 +716,10 @@ impl FfmpegController {
     }
 
     pub fn resume(&mut self) -> Result<(), AudioError> {
-        self.start_time = Some(Instant::now());
+        // A track that is still loading starts its clock when the sound starts
+        if self.start_time.is_none() && self.stream.is_some() {
+            self.start_time = Some(Instant::now());
+        }
         self.paused.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -573,10 +732,6 @@ impl FfmpegController {
             self.pause()?;
         }
         Ok(!is_paused)
-    }
-
-    pub fn is_paused(&self) -> Result<bool, AudioError> {
-        Ok(self.paused.load(Ordering::SeqCst))
     }
 
     pub fn stop(&mut self) -> Result<(), AudioError> {
@@ -592,18 +747,45 @@ impl FfmpegController {
         Ok(self.accumulated_time + elapsed)
     }
 
-    pub fn is_idle(&self) -> Result<bool, AudioError> {
+    pub fn is_idle(&self) -> bool {
         let state = self.audio_state.lock().unwrap();
-        Ok(state.available_read() == 0 && state.finished)
+        self.pending.is_none() && self.stream.is_some() && state.available_read() == 0 && state.finished
     }
 
-    pub fn set_volume(&mut self, _volume: i32) -> Result<(), AudioError> {
+    /// Whether the track has been heard to the end
+    pub fn is_drained(&mut self) -> bool {
+        if !self.is_idle() {
+            self.idle_since = None;
+            return false;
+        }
+        self.idle_since.get_or_insert_with(Instant::now).elapsed() >= DRAIN_TIME
+    }
+
+    /// Whether the current stream has produced any sound
+    pub fn has_audio(&self) -> bool {
+        self.audio_state.lock().unwrap().produced > 0
+    }
+
+    /// Set the left/right balance (-1.0 to 1.0)
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn set_balance(&mut self, balance: f32) {
+        self.balance.store(balance.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn sample_tap(&self) -> Arc<SampleTap> {
+        Arc::clone(&self.tap)
+    }
+
+    /// Set the output volume (0-100)
+    pub fn set_volume(&mut self, volume: i32) -> Result<(), AudioError> {
+        let gain = volume.clamp(0, 100) as f32 / 100.0;
+        self.volume.store(gain.to_bits(), Ordering::Relaxed);
         Ok(())
     }
 
     pub fn quit(&mut self) -> Result<(), AudioError> {
         self.stop_current();
-        self.current_url = None;
         self.started = false;
         info!("FFmpeg backend shut down");
         Ok(())
@@ -632,42 +814,16 @@ impl FfmpegController {
 
         // Rebuild FFmpeg filter graph at current position so EQ changes are audible now
         // without jumping back to the beginning of the track.
-        if let Some(url) = self.current_url.clone() {
-            let position = if preserve_position {
-                self.get_time_pos().unwrap_or(0.0)
-            } else {
-                0.0
-            };
-            self.loadfile_at_position(&url, position)?;
-        }
-
-        Ok(())
+        self.reload(if preserve_position { self.get_time_pos()? } else { 0.0 })
     }
 
-    pub fn seek(&mut self, _position: f64) -> Result<(), AudioError> {
-        let position = _position.max(0.0);
-        let was_paused = self.paused.load(Ordering::SeqCst);
-
-        if let Some(url) = self.current_url.clone() {
-            self.loadfile_at_position(&url, position)?;
-            if was_paused {
-                self.pause()?;
-            }
-            Ok(())
-        } else {
-            warn!("Seek requested in FFmpeg backend without an active stream");
-            Ok(())
-        }
+    pub fn seek(&mut self, position: f64) -> Result<(), AudioError> {
+        self.reload(position.max(0.0))
     }
 
     /// Get the current URL being played (if any)
     pub fn get_current_url(&self) -> Option<String> {
        self.current_url.clone()
-    }
-
-    /// Check if audio is currently playing
-    pub fn is_playing(&self) -> bool {
-       self.started && !self.paused.load(Ordering::SeqCst)
     }
 
     pub fn seek_relative(&mut self, _offset: f64) -> Result<(), AudioError> {
@@ -692,8 +848,14 @@ impl FfmpegController {
         Ok(())
     }
 
+    /// Real duration, known once FFmpeg has decoded the whole track (0 until then)
     pub fn get_duration(&self) -> Result<f64, AudioError> {
-        Ok(0.0)
+        let state = self.audio_state.lock().unwrap();
+        if !state.completed || state.produced == 0 {
+            return Ok(0.0);
+        }
+        let samples_per_second = f64::from(self.current_sample_rate) * f64::from(self.current_channels);
+        Ok(self.stream_start + state.produced as f64 / samples_per_second)
     }
 
     pub fn get_sample_rate(&self) -> Result<Option<u32>, AudioError> {
@@ -720,9 +882,35 @@ impl FfmpegController {
     }
 }
 
+/// Kill and reap the FFmpeg process, if it is still there
+fn reap(child: &DecoderChild) {
+    let child = child.lock().unwrap().take();
+    if let Some(mut child) = child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+struct ChildReaper<'a>(&'a DecoderChild);
+
+impl Drop for ChildReaper<'_> {
+    fn drop(&mut self) {
+        reap(self.0);
+    }
+}
+
 #[cfg(test)]
 mod local_file_tests {
     use super::*;
+
+    #[test]
+    fn balance_only_lowers_the_opposite_side() {
+        let mut samples = [1.0, 1.0, 1.0, 1.0];
+        apply_balance(&mut samples, 2, -0.25);
+        assert_eq!(samples, [1.0, 0.75, 1.0, 0.75]);
+        apply_balance(&mut samples, 1, 1.0);
+        assert_eq!(samples, [1.0, 0.75, 1.0, 0.75]);
+    }
 
     #[test]
     fn local_file_does_not_use_http_reconnect_options() {
@@ -747,8 +935,50 @@ mod local_file_tests {
         for i in 0..samples { wav.extend_from_slice(&((i as i16 % 100) * 100).to_le_bytes()); }
         std::fs::write(&path, wav).unwrap();
         let state = Arc::new(Mutex::new(AudioState::new(100_000)));
-        FfmpegController::decode_stream(path.to_str().unwrap(), state.clone(), 0, None, 0.0, 48000, 1).unwrap();
+        FfmpegController::decode_stream(path.to_str().unwrap(), state.clone(), &Arc::default(), 0, None, 0.0, 48000, 1).unwrap();
         assert!(state.lock().unwrap().available_read() > 0);
+        let duration = FfmpegController::measure_duration(&path).unwrap();
+        assert!((duration - 0.1).abs() < 0.01, "{duration}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stopping_a_decoder_leaves_no_process_behind() {
+        if !FfmpegController::check_available() { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.wav");
+        assert!(Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "60"])
+            .arg(&path).status().unwrap().success());
+        let state = Arc::new(Mutex::new(AudioState::new(10_000)));
+        let child: DecoderChild = Arc::default();
+        let decoder = {
+            let (state, child, url) = (state.clone(), child.clone(), path.to_str().unwrap().to_string());
+            std::thread::spawn(move || FfmpegController::decode_stream(&url, state, &child, 0, None, 0.0, 48000, 2))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.lock().unwrap().produced == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pid = child.lock().unwrap().as_ref().expect("ffmpeg running").id();
+        state.lock().unwrap().should_stop = true;
+        decoder.join().unwrap().unwrap();
+        // A zombie would still have its /proc entry
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    }
+
+    #[test]
+    fn stopping_forgets_the_track_and_the_pause() {
+        let mut ffmpeg = FfmpegController::new();
+        ffmpeg.current_url = Some("/tmp/song.audio".into());
+        ffmpeg.pause().unwrap();
+        ffmpeg.stop().unwrap();
+        assert!(ffmpeg.get_current_url().is_none());
+        assert!(!ffmpeg.paused.load(Ordering::SeqCst));
+        // With nothing loaded these must not start anything
+        ffmpeg.seek(10.0).unwrap();
+        ffmpeg.set_equalizer_filter(None).unwrap();
+        assert!(ffmpeg.stream.is_none() && ffmpeg.pending.is_none());
     }
 }
 

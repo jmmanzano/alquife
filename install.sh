@@ -13,7 +13,7 @@ case "$ARCH" in
     x86_64) ASSET="alquife-linux-x86_64" ;;
     *)
         echo "No precompiled binary for $ARCH. Please build from source."
-        echo "See: $REPO#manual-build"
+        echo "See: $REPO#build-from-source"
         exit 1
         ;;
 esac
@@ -35,35 +35,19 @@ else
     exit 1
 fi
 
-# Optional cava install
-echo ""
-echo "Optional: cava is an audio visualizer that alquife can display"
-echo "alongside the now-playing bar. It is not required but adds a nice"
-echo "visual element that changes color with your selected theme."
-echo ""
-printf "Install cava? [y/N] "
-read -r answer </dev/tty
-if [ "$answer" = "y" ] || [ "$answer" = "Y" ]; then
-    if command -v pacman >/dev/null 2>&1; then
-        sudo pacman -S --needed --noconfirm cava
-    elif command -v dnf >/dev/null 2>&1; then
-        sudo dnf install -y cava
-    elif command -v apt >/dev/null 2>&1; then
-        sudo apt install -y cava
-    else
-        echo "Could not install cava automatically. Install it manually from: https://github.com/karlstav/cava"
-    fi
-    echo "cava installed. Enable it in alquife under Settings (F5)."
-else
-    echo "Skipping cava. You can install it later and enable it in Settings (F5)."
-fi
-
 # Download latest release binary
 echo "Downloading alquife..."
-LATEST=$(curl -sI "$REPO/releases/latest" | grep -i '^location:' | sed 's/.*tag\///' | tr -d '\r')
-DOWNLOAD_URL="$REPO/releases/download/$LATEST/$ASSET"
+LATEST=$(curl -fsSI "$REPO/releases/latest" | grep -i '^location:' | sed 's/.*tag\///' | tr -d '\r')
+if [ -z "$LATEST" ]; then
+    echo "Could not find the latest release. See: $REPO/releases" >&2
+    exit 1
+fi
 TMPFILE=$(mktemp)
-curl -sL "$DOWNLOAD_URL" -o "$TMPFILE"
+trap 'rm -f "$TMPFILE"' EXIT
+if ! curl -fsSL "$REPO/releases/download/$LATEST/$ASSET" -o "$TMPFILE"; then
+    echo "Could not download alquife $LATEST. See: $REPO/releases" >&2
+    exit 1
+fi
 chmod +x "$TMPFILE"
 
 # Install
@@ -71,4 +55,4 @@ sudo mv "$TMPFILE" "$INSTALL_DIR/alquife"
 
 echo ""
 echo "Alquife $LATEST installed to $INSTALL_DIR/alquife"
-echo "Run 'alquife' to start."
+echo "Run 'alquife' for the terminal interface, or 'alquife gui' for the window."
