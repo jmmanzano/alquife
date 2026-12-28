@@ -20,8 +20,8 @@ pub enum SkinError {
     TooLarge,
     #[error("Not a valid .wsz file: {0}")]
     Archive(#[from] zip::result::ZipError),
-    #[error("The skin has no {0} image and there is no base skin to take it from")]
-    MissingSheet(&'static str),
+    #[error("The file has no skin images")]
+    Empty,
 }
 
 /// Sprite sheets drawn by the interface
@@ -97,7 +97,7 @@ impl Sheet {
         matches!(self, Sheet::NumsEx | Sheet::EqEx)
     }
 
-    /// Early skins do not have it, and the player can be drawn without it
+    /// Early skins do not have it, and the classic panels do not need it
     fn is_dispensable(self) -> bool {
         matches!(self, Sheet::Gen | Sheet::GenEx)
     }
@@ -196,12 +196,14 @@ const DEFAULT_VIS_COLORS: VisColors = [
 
 #[derive(Debug, Clone)]
 pub struct Skin {
-    sheets: HashMap<Sheet, RgbaImage>,
+    pub(super) sheets: HashMap<Sheet, RgbaImage>,
     pub playlist: PlaylistStyle,
     pub window: WindowStyle,
     /// Position and width of the letters A to Z of the window titles; empty if there are none
     pub letters: Vec<(u32, u32)>,
     pub vis_colors: VisColors,
+    /// Whether it has all the images of the classic panels
+    pub classic: bool,
     /// Files that were present but could not be read, to warn the user
     pub damaged: Vec<String>,
 }
@@ -228,15 +230,19 @@ impl Skin {
                 sheets.insert(Sheet::Balance, volume);
             }
         }
+        if sheets.is_empty() && files.damaged.is_empty() {
+            return Err(SkinError::Empty);
+        }
         let own_colors = sheets.contains_key(&Sheet::GenEx);
+        let mut classic = true;
         for sheet in Sheet::ALL {
             if sheets.contains_key(&sheet) || sheet.is_optional() {
                 continue;
             }
-            match base.and_then(|base| base.sheets.get(&sheet)) {
-                Some(image) => { sheets.insert(sheet, image.clone()); }
-                None if sheet.is_dispensable() => {}
-                None => return Err(SkinError::MissingSheet(sheet.file_name())),
+            // A base without classic panels only has a few pieces of their images
+            if !sheet.is_dispensable() && !base.is_some_and(|base| base.classic) { classic = false; }
+            if let Some(image) = base.and_then(|base| base.sheets.get(&sheet)) {
+                sheets.insert(sheet, image.clone());
             }
         }
         let playlist = files.text("pledit.txt").map(|t| parse_pledit(&t)).unwrap_or_default();
@@ -248,6 +254,7 @@ impl Skin {
             playlist,
             window,
             vis_colors: files.text("viscolor.txt").map(|t| parse_viscolor(&t)).unwrap_or(DEFAULT_VIS_COLORS),
+            classic,
             damaged: files.damaged,
         })
     }
@@ -405,9 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_without_base_must_be_complete() {
-        let result = Skin::from_wsz(&wsz(&[("main.bmp", bmp(4, 4, [9, 9, 9]))]), None);
-        assert!(matches!(result, Err(SkinError::MissingSheet(_))));
+    fn the_classic_panels_need_all_their_images() {
+        let files = [("main.bmp", bmp(4, 4, [9, 9, 9]))];
+        let own = crate::gui::own_skin::skin();
+        assert!(base().classic && Skin::from_wsz(&wsz(&files), Some(&base())).unwrap().classic);
+        let skin = Skin::from_wsz(&wsz(&files), Some(&own)).unwrap();
+        assert!(!skin.classic && skin.sheet(Sheet::Gen).is_some());
+        assert!(matches!(Skin::from_wsz(&wsz(&[("readme.txt", vec![1])]), Some(&own)), Err(SkinError::Empty)));
     }
 
     #[test]

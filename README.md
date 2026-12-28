@@ -115,10 +115,10 @@ Only one copy of Alquife can be open at a time, because the terminal and the win
 
 ## Graphical window
 
-`alquife gui` opens a window with the player, the equalizer and the playlist, drawn with the frame, buttons and colors of a Winamp skin. The first time, it offers to download the classic Winamp 2.91 skin; skins are not included in Alquife.
+`alquife gui` opens a window with the player, the equalizer and the playlist, with the skin of Alquife or with the frame, buttons and colors of any classic Winamp skin.
 
-- **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the 2.91 skin. Modern `.wal` skins are not supported.
-- **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. To go back, open the menu in their top left corner.
+- **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the skin of Alquife, or from the one of Winamp 2.91 if you add it with the name `base-2.91.wsz`. Modern `.wal` skins are not supported.
+- **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. It needs a classic skin, because the one of Alquife does not have them. To go back, open the menu in their top left corner.
 - **Size**: drag the bottom right corner. The menu also makes everything bigger, from 1x to 4x. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
 - **Minimize**: the button next to the close button. The music keeps playing.
 - **Library, radios, server and sound output**: press **Library** or `L`.
@@ -273,7 +273,7 @@ The notices of the libraries and fonts included in the program are in [THIRD-PAR
 
 FFmpeg is a separate program with its own license, and is not part of Alquife.
 
-Alquife is not affiliated with or endorsed by Winamp or its owners. Winamp is a trademark of its respective owner, and is only mentioned to describe the format of the skins. Skins are not included and belong to their authors.
+Alquife is not affiliated with or endorsed by Winamp or its owners. Winamp is a trademark of its respective owner, and is only mentioned to describe the format of the skins. Winamp skins are not included and belong to their authors; the skin of Alquife is original and part of the program.
 
 ## Contributing
 

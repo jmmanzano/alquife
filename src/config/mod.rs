@@ -61,7 +61,7 @@ pub struct Config {
     /// Start the queue again when it ends
     #[serde(rename = "RepeatQueue", default)]
     pub repeat_queue: bool,
-    /// Graphical interface: file name of the skin, inside the skins folder
+    /// Graphical interface: file name of the skin, inside the skins folder (empty = the one of Alquife)
     #[serde(rename = "GuiSkin", default)]
     pub gui_skin: String,
     /// Graphical interface: size of each skin pixel (0 = choose it from the screen)

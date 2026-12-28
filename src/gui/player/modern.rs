@@ -56,7 +56,7 @@ impl Player {
 
     /// Returns whether the title is moving
     pub(super) fn modern_window(&mut self, ui: &mut Ui, canvas: Canvas) -> bool {
-        let (Some(skin), sprites) = (self.skin.clone(), self.sprites.clone()) else { return false };
+        let (skin, sprites) = (self.skin.clone(), self.sprites.clone());
         let look = Look { sprites: &sprites, skin: &skin, unit: canvas.unit };
         let pane = Pane { canvas, look, colors: &skin.window };
         if pane.window(ui, "player", TITLE, self.size) { ui.ctx().send_viewport_cmd(ViewportCommand::Close); }

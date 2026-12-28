@@ -19,6 +19,7 @@ use super::library::Library;
 use super::skin::{Sheet, Skin};
 use super::spectrum::{Spectrum, LEVELS};
 use super::sprites::{Canvas, Sprites};
+use super::own_skin;
 use super::store::{self, Store, BASE_SKIN};
 use super::window::{valid_playlist_height, window_size, WindowSize};
 use crate::app::{format_duration, AppState, ConfigChange, PlaybackState, SharedState, UserAction};
@@ -141,15 +142,15 @@ pub struct Player {
     state: SharedState,
     actions: UnboundedSender<UserAction>,
     tap: Arc<SampleTap>,
-    runtime: tokio::runtime::Handle,
     view: View,
 
     store: Option<Store>,
-    base: Option<Skin>,
-    skin: Option<Rc<Skin>>,
+    /// Lends the pieces that other skins lack
+    base: Skin,
+    skin: Rc<Skin>,
+    /// File name, empty for the skin of Alquife
     skin_name: String,
     sprites: Rc<Sprites>,
-    download: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
     problem: Option<String>,
 
     /// Size of a skin pixel, 0 to choose it from the screen
@@ -190,7 +191,6 @@ impl Player {
         state: SharedState,
         actions: UnboundedSender<UserAction>,
         tap: Arc<SampleTap>,
-        runtime: tokio::runtime::Handle,
         skin_file: Option<PathBuf>,
     ) -> Self {
         let config = state.blocking_read().config.clone();
@@ -199,11 +199,10 @@ impl Player {
         let mut player = Self {
             view: View::default(),
             store,
-            base: None,
-            skin: None,
-            skin_name: if config.gui_skin.is_empty() { BASE_SKIN.into() } else { config.gui_skin.clone() },
+            base: own_skin::skin(),
+            skin: Rc::new(own_skin::skin()),
+            skin_name: String::new(),
             sprites: Rc::default(),
-            download: None,
             problem: None,
             scale: config.gui_scale.min(4),
             show_equalizer: config.gui_show_equalizer,
@@ -230,22 +229,21 @@ impl Player {
             state,
             actions,
             tap,
-            runtime,
         };
         player.load_base();
         match skin_file {
-            Some(path) => match store::read(&path, player.base.as_ref()) {
+            Some(path) => match store::read(&path, Some(&player.base)) {
                 Ok(skin) => player.show_skin(skin),
                 Err(e) => player.fail(e),
             },
-            None => player.load_skin(&player.skin_name.clone()),
+            None => player.load_skin(&config.gui_skin),
         }
         player
     }
 
     /// Size to open the window with
     pub fn initial_size(&self) -> egui::Vec2 {
-        if !self.classic {
+        if !self.shows_classic() {
             let (width, height) = self.window.fitting(self.size, modern::SMALLEST);
             return vec2(width as f32, height as f32) * self.window.unit;
         }
@@ -279,50 +277,52 @@ impl Player {
     }
 
     fn load_base(&mut self) {
-        let Some(store) = self.store.as_ref().filter(|store| store.has_base()) else { return };
-        match store.load_base() {
-            Ok(skin) => self.base = Some(skin),
+        let Some(store) = &self.store else { return };
+        if !store.list().iter().any(|name| name == BASE_SKIN) { return; }
+        match store.load(BASE_SKIN, Some(&self.base)) {
+            Ok(skin) => self.base = skin,
             Err(e) => self.fail(e),
         }
     }
 
+    /// Whether the classic panels are on screen: not all the skins have them
+    fn shows_classic(&self) -> bool {
+        self.classic && self.skin.classic
+    }
+
+    /// If it cannot be read, the current skin stays
     fn load_skin(&mut self, name: &str) {
-        let Some(store) = &self.store else { return };
-        match store.load(name, self.base.as_ref()) {
+        let skin = match &self.store {
+            Some(store) if !name.is_empty() => store.load(name, Some(&self.base)),
+            _ => Ok(own_skin::skin()),
+        };
+        match skin {
             Ok(skin) => {
                 self.skin_name = name.to_string();
                 self.show_skin(skin);
             }
-            Err(e) => {
-                // Without the base skin the first screen already explains what to do
-                if self.base.is_some() || name != BASE_SKIN { self.fail(e); }
-                if let (None, Some(base)) = (&self.skin, self.base.clone()) {
-                    self.skin_name = BASE_SKIN.into();
-                    self.show_skin(base);
-                }
-            }
+            Err(e) => self.fail(e),
         }
     }
 
     fn show_skin(&mut self, skin: Skin) {
         self.problem = (!skin.damaged.is_empty())
             .then(|| format!("This skin has damaged files: {}", skin.damaged.join(", ")));
-        self.skin = Some(Rc::new(skin));
+        self.skin = Rc::new(skin);
         self.sprites = Rc::default();
     }
 
     fn load_textures(&mut self, ctx: &egui::Context) {
-        let Some(skin) = &self.skin else { return };
-        self.sprites = Rc::new(Sprites::load(ctx, skin));
-        ctx.set_global_style(controls::style(&skin.window));
+        self.sprites = Rc::new(Sprites::load(ctx, &self.skin));
+        ctx.set_global_style(controls::style(&self.skin.window));
     }
 
     /// Skins dropped on the window. Wayland does not support it yet (winit 0.30).
     fn install_dropped(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).next());
         let (Some(path), Some(store)) = (dropped, &self.store) else { return };
-        match store.install(&path, self.base.as_ref()) {
-            Ok(name) => self.choose_skin(&name),
+        match store.install(&path, Some(&self.base)) {
+            Ok(name) => self.choose_skin(ctx, &name),
             Err(e) => self.fail(e),
         }
     }
@@ -332,8 +332,11 @@ impl Player {
         if let Err(e) = store.open_folder() { self.fail(e); }
     }
 
-    fn choose_skin(&mut self, name: &str) {
+    fn choose_skin(&mut self, ctx: &egui::Context, name: &str) {
+        let classic = self.shows_classic();
         self.load_skin(name);
+        // The size of the window is different with the other look
+        if self.shows_classic() != classic { self.window.reopen_now(ctx); }
         if self.skin_name == name { self.change(ConfigChange::Skin(name.to_string())); }
     }
 
@@ -499,7 +502,7 @@ impl Player {
     }
 
     fn analyzer(&self, ui: &Ui, canvas: Canvas) {
-        let Some(skin) = &self.skin else { return };
+        let skin = self.skin.clone();
         let color = |index: usize| { let [r, g, b] = skin.vis_colors[index]; Color32::from_rgb(r, g, b) };
         for (i, (bar, peak)) in self.spectrum.bars.iter().zip(self.spectrum.peaks).enumerate() {
             let x = 24 + i as u32 * 4;
@@ -599,7 +602,7 @@ impl Player {
     }
 
     fn playlist_window(&mut self, ui: &mut Ui, canvas: Canvas, focused: bool) {
-        let Some(style) = self.skin.as_ref().map(|skin| skin.playlist.clone()) else { return };
+        let style = self.skin.playlist.clone();
         let height = self.playlist_height;
         let rows = visible_rows(height);
         self.visible_rows = rows;
@@ -746,9 +749,10 @@ impl Player {
             ui.separator();
             ui.label("Skin");
             let skins = self.store.as_ref().map(Store::list).unwrap_or_default();
+            if ui.selectable_label(self.skin_name.is_empty(), "Alquife").clicked() { self.choose_skin(&ctx, ""); }
             for name in skins {
                 if ui.selectable_label(name == self.skin_name, name.trim_end_matches(".wsz")).clicked() {
-                    self.choose_skin(&name);
+                    self.choose_skin(&ctx, &name);
                 }
             }
             if ui.button("Add skins (.wsz)…").on_hover_text("Opens the folder where they are kept").clicked() {
@@ -760,11 +764,12 @@ impl Player {
                 for (scale, name) in [(0, "Auto"), (1, "1x"), (2, "2x"), (3, "3x"), (4, "4x")] {
                     if ui.selectable_label(self.scale == scale, name).clicked() {
                         self.set_scale(scale);
-                        if !self.classic { self.rescale(&ctx); }
+                        if !self.shows_classic() { self.rescale(&ctx); }
                     }
                 }
             });
-            if ui.selectable_label(self.classic, "Classic Winamp panels").clicked() {
+            let classic = egui::Button::selectable(self.shows_classic(), "Classic Winamp panels");
+            if ui.add_enabled(self.skin.classic, classic).on_disabled_hover_text("Choose a skin that has them").clicked() {
                 self.classic = !self.classic;
                 self.change(ConfigChange::Classic(self.classic));
                 self.window.reopen_now(&ctx);
@@ -859,62 +864,6 @@ impl Player {
         }
     }
 
-    /// Shown until there is a skin to draw the player with
-    fn first_screen(&mut self, ui: &mut Ui) {
-        if let Some(download) = &self.download {
-            match download.try_recv() {
-                Ok(result) => {
-                    self.download = None;
-                    let saved = result.and_then(|bytes| self.store.as_ref().ok_or("There is no settings folder")?.save_base(&bytes));
-                    match saved {
-                        Ok(()) => {
-                            self.problem = None;
-                            self.load_base();
-                            self.load_skin(BASE_SKIN);
-                        }
-                        Err(e) => self.fail(format!("Could not get the skin: {e}")),
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.download = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            let drag = ui.interact(ui.max_rect(), Id::unique("first screen"), Sense::drag());
-            if drag.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag); }
-            ui.vertical_centered(|ui| {
-                ui.add_space(30.0);
-                ui.heading("Alquife needs a Winamp skin");
-                ui.add_space(8.0);
-                ui.label(format!("Download the classic Winamp 2.91 skin (101 KB) from {}?", store::BASE_SKIN_SITE));
-                ui.label("It is saved in the settings folder and is not asked again.");
-                ui.add_space(12.0);
-                if self.download.is_some() {
-                    ui.spinner();
-                } else if ui.button("Download").clicked() {
-                    self.start_download(ui.ctx());
-                }
-                if ui.button("Quit").clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Close); }
-                ui.add_space(8.0);
-                ui.weak("To use another complete skin: alquife gui --skin file.wsz");
-                if let Some(problem) = &self.problem {
-                    ui.colored_label(ui.visuals().error_fg_color, problem);
-                }
-            });
-        });
-    }
-
-    fn start_download(&mut self, ctx: &egui::Context) {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.download = Some(receiver);
-        self.problem = None;
-        let ctx = ctx.clone();
-        self.runtime.spawn(async move {
-            let _ = sender.send(store::download_base().await);
-            ctx.request_repaint();
-        });
-    }
-
     fn update_view(&mut self) {
         let rows = self.visible_rows;
         // If the engine is writing right now, the previous copy is good for one more frame
@@ -943,10 +892,6 @@ impl Player {
         }
         self.install_dropped(&ctx);
         self.update_view();
-        if self.skin.is_none() {
-            self.first_screen(ui);
-            return;
-        }
 
         let elapsed = self.last_frame.elapsed().as_secs_f32().min(0.5);
         self.last_frame = Instant::now();
@@ -954,12 +899,10 @@ impl Player {
         self.spectrum.update(playing.then_some(&*self.tap), elapsed);
 
         if self.sprites.is_empty() { self.load_textures(&ctx); }
-        let canvas = if self.classic { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
-        if let Some(skin) = &self.skin {
-            self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin, unit: self.window.unit });
-        }
+        let canvas = if self.shows_classic() { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
+        self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin: &self.skin, unit: self.window.unit });
         self.keyboard(ui);
-        let scrolling = if self.classic { self.classic_window(ui, canvas) } else { self.modern_window(ui, canvas) };
+        let scrolling = if self.shows_classic() { self.classic_window(ui, canvas) } else { self.modern_window(ui, canvas) };
         if let Some(problem) = self.problem.clone() {
             egui::Window::new("Skin").collapsible(false).resizable(false).show(&ctx, |ui| {
                 ui.label(problem);
