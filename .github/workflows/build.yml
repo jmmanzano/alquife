@@ -59,7 +59,7 @@ jobs:
           gh release create "$tag" --repo "$repo" --target "$GITHUB_SHA" --title "$tag" --generate-notes --draft
 
   windows:
-    name: Windows (binary)
+    name: Windows (binary + installer)
     runs-on: windows-latest
     needs: release
 
@@ -74,7 +74,18 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          # Do not depend on the Visual C++ redistributable being installed
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1
+
+      - name: Test Windows installer
+        shell: pwsh
+        run: ./packaging/windows/test-installer.ps1
 
       - name: Create Windows zip artifact
         shell: pwsh
@@ -110,7 +121,7 @@ jobs:
           path: target/winget/
           if-no-files-found: error
 
-      - name: Upload Windows zip to GitHub Release
+      - name: Upload Windows assets to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,7 +129,7 @@ jobs:
           $tag = "${{ needs.release.outputs.release_tag }}"
           $repo = "${{ github.repository }}"
 
-          gh release upload $tag "target/release/alquife-windows-x86_64.zip" --repo $repo
+          gh release upload $tag "target/release/alquife-windows-x86_64.zip" "dist/alquife-windows-x86_64-setup.exe" --repo $repo
 
   linux:
     name: Linux (binary + deb)

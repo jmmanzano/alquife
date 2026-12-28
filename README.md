@@ -42,7 +42,14 @@ curl -sSf https://raw.githubusercontent.com/jmmanzano/alquife/master/install.sh 
 
 ### Windows
 
-Once the package has been accepted into the WinGet community repository:
+Download `alquife-windows-x86_64-setup.exe` from
+[Releases](https://github.com/jmmanzano/alquife/releases) and run it. It installs
+Alquife for your user, without administrator rights, downloads FFmpeg if you do
+not have it, and adds the Start menu shortcuts. The installer is not signed, so
+Windows SmartScreen may show a warning the first time.
+
+Once the package has been accepted into the WinGet community repository, it can
+also be installed with:
 
 ```powershell
 winget install --id jmmanzano.Alquife --exact
@@ -51,7 +58,8 @@ winget install --id Gyan.FFmpeg --exact
 
 WinGet installs the portable command-line executable, not the shortcuts or FFmpeg
 installed by `install.bat`. Restart the terminal if the commands are not found.
-Until the WinGet submission is accepted, use the manual installation:
+
+There is also a zip for a manual installation:
 
 1. Download `alquife-windows-x86_64.zip` from [Releases](https://github.com/jmmanzano/alquife/releases)
 2. Extract the zip
