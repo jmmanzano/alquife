@@ -66,6 +66,7 @@ rm -rf "$PKG_ROOT"
 mkdir -p "$DEBIAN_DIR"
 install -Dm755 "$BIN_SRC" "$PKG_ROOT/usr/bin/$PKG_NAME"
 install -Dm644 "$DESKTOP_SRC" "$PKG_ROOT/usr/share/applications/$PKG_NAME.desktop"
+install -Dm644 "$PROJECT_ROOT/packaging/debian/alquife-gui.desktop" "$PKG_ROOT/usr/share/applications/$PKG_NAME-gui.desktop"
 install -Dm644 "$ICON_SRC" "$PKG_ROOT/usr/share/icons/hicolor/256x256/apps/$PKG_NAME.png"
 install -Dm644 "$PROJECT_ROOT/LICENSE" "$PKG_ROOT/usr/share/doc/$PKG_NAME/copyright"
 install -Dm644 "$PROJECT_ROOT/THIRD-PARTY-LICENSES.txt" "$PKG_ROOT/usr/share/doc/$PKG_NAME/THIRD-PARTY-LICENSES.txt"
@@ -77,10 +78,11 @@ Section: sound
 Priority: optional
 Architecture: $ARCH
 Maintainer: $MAINTAINER
-Depends: mpv, pipewire, wireplumber, dbus
-Description: Terminal-based Subsonic music client
- Alquife is a terminal-based Subsonic music client written in Rust.
- It supports gapless playback, MPRIS controls, and PipeWire integration.
+Depends: ffmpeg, libasound2 | libasound2t64, libssl3 | libssl3t64
+Recommends: libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0
+Description: Subsonic music client for the terminal and the desktop
+ Plays the music and radio stations of Subsonic-compatible servers such as
+ Navidrome, in the terminal or in a window compatible with classic Winamp skins.
 EOF
 
 echo "Building .deb package..."

@@ -1,8 +1,9 @@
 [package]
 name = "alquife"
-version = "0.0.8"
+version = "1.0.0"
 edition = "2021"
-description = "A terminal-based Subsonic music client with FFmpeg audio playback"
+description = "A Subsonic music client for the terminal and the desktop, powered by FFmpeg"
+repository = "https://github.com/jmmanzano/alquife"
 license = "MIT"
 authors = ["alquife contributors"]
 
@@ -95,6 +96,10 @@ tempfile = "3.27.0"
 
 [package.metadata.deb]
 license-file = ["LICENSE", "0"]
+extended-description = """\
+Plays the music and radio stations of Subsonic-compatible servers such as
+Navidrome, in the terminal or in a window compatible with classic Winamp skins.
+It has an equalizer, playlists and a cache to listen without a connection."""
 depends = "$auto, ffmpeg"
 # Loaded at run time by the graphical interface
 recommends = "libegl1, libwayland-client0, libwayland-egl1, libxkbcommon0"

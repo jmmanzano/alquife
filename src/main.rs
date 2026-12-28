@@ -1,6 +1,7 @@
-//! Alquife - A terminal-based Subsonic music client
+//! Alquife - A Subsonic music client for the terminal and the desktop
 //!
 //! Features:
+//! - Terminal interface, and graphical window compatible with classic Winamp skins
 //! - Audio playback via FFmpeg and PipeWire sample rate switching
 //! - MPRIS2 desktop integration for media controls
 //! - Browse artists, albums, and playlists
@@ -30,7 +31,7 @@ use crate::app::App;
 use crate::config::paths::config_dir;
 use crate::config::Config;
 
-/// Alquife - Terminal Subsonic Music Client
+/// Alquife - Subsonic music client for the terminal and the desktop
 #[derive(Parser, Debug)]
 #[command(name = "alquife")]
 #[command(author, version, about, long_about = None)]

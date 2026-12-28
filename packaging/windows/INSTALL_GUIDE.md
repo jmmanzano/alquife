@@ -1,48 +1,51 @@
-# Instalador de Alquife para Windows
+# Instalación manual de Alquife en Windows
+
+Lo más sencillo es usar el instalador, `alquife-windows-x86_64-setup.exe`, que está en la [página de descargas](https://github.com/jmmanzano/alquife/releases). Esta guía es para el zip, `alquife-windows-x86_64.zip`, que se instala con `install.bat`.
 
 ## Instalación
 
-### Pasos rápidos:
-1. Descarga `alquife.exe` junto con `install.bat` en la misma carpeta
+1. Descarga `alquife-windows-x86_64.zip` y extrae todo su contenido en una carpeta
 2. Ejecuta `install.bat` haciendo doble clic
-3. El instalador:
+3. El script:
    - Copia `alquife.exe` a `%LOCALAPPDATA%\Alquife\`
-   - Crea accesos directos en el menú Inicio y Escritorio
-   - Descarga e instala `ffmpeg` si no está disponible
-   - Añade la ruta a la variable PATH del usuario
+   - Crea accesos directos en el menú Inicio y en el escritorio
+   - Descarga e instala FFmpeg si no está disponible
+   - Añade la carpeta a la variable PATH del usuario
 
-### Ubicación de archivos:
+Los accesos directos abren Alquife en la terminal. Para abrir la ventana, escribe `alquife gui` en una terminal nueva.
+
+### Ubicación de los archivos
 
 | Tipo | Ubicación |
 |------|-----------|
 | **Ejecutable** | `%LOCALAPPDATA%\Alquife\alquife.exe` |
 | **Configuración** | `%LOCALAPPDATA%\Alquife\config.toml` |
 | **Temas** | `%LOCALAPPDATA%\Alquife\themes\` |
-| **Equalizadores** | `%LOCALAPPDATA%\Alquife\equalizer\` |
+| **Skins de la ventana** | `%LOCALAPPDATA%\Alquife\skins\` |
+| **Ecualizadores** | `%LOCALAPPDATA%\Alquife\equalizer\` |
+| **Canciones guardadas** | `%LOCALAPPDATA%\Alquife\cache\songs\` |
 | **Cola de reproducción** | `%LOCALAPPDATA%\Alquife\queue.json` |
-| **Estado UI** | `%LOCALAPPDATA%\Alquife\ui_state.json` |
-| **FFmpeg** | `%LOCALAPPDATA%\Alquife\ffmpeg\bin\` |
-| **Accesos directos** | Menú Inicio y Escritorio |
+| **Estado de la interfaz** | `%LOCALAPPDATA%\Alquife\ui_state.json` |
+| **Registro** | `%LOCALAPPDATA%\Alquife\alquife.log` |
+| **FFmpeg** (si lo descarga el script) | `%LOCALAPPDATA%\Alquife\ffmpeg\bin\` |
 
-### Instalación personalizada:
+### Instalación en otra carpeta
+
 ```batch
 install.bat "C:\ruta\personalizada\Alquife"
 ```
 
+La configuración se guarda igualmente en `%LOCALAPPDATA%\Alquife\`.
+
+## Pasar al instalador
+
+El instalador nuevo se puede ejecutar sin desinstalar antes: retira el programa que dejó `install.bat` en `%LOCALAPPDATA%\Alquife\` y conserva la configuración.
+
 ## Desinstalación
 
+**Atención:** `uninstall.bat` borra la carpeta `%LOCALAPPDATA%\Alquife\` completa, con la configuración, los temas, las skins y los ecualizadores. Si quieres conservarlos, copia antes esa carpeta a otro sitio.
+
 1. Ejecuta `uninstall.bat`
-2. Confirma la desinstalación cuando se te solicite
-3. Elige si quieres mantener o eliminar los archivos de configuración
+2. Confirma la desinstalación
 
-El desinstalador:
-- Elimina el directorio de instalación
-- Elimina los accesos directos
-- Limpia la variable PATH del usuario
-- Pregunta si deseas eliminar los datos de configuración
-
-## Acceso a los archivos de configuración
-
-- **Explorador**: `%LOCALAPPDATA%\Alquife\`
-- **Terminal**: `cd %LOCALAPPDATA%\Alquife`
-
+También elimina los accesos directos y quita la carpeta de la variable PATH del usuario. Si instalaste Alquife en otra carpeta, esa carpeta hay que borrarla a mano.

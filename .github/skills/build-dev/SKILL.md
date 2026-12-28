@@ -27,7 +27,7 @@ El script `build_deb.sh` realiza las siguientes tareas:
 4. **Preparación del árbol de paquetes**: 
    - Crea la estructura de directorios Debian
    - Instala el binario en `/usr/bin/alquife`
-   - Instala el archivo desktop en `/usr/share/applications/`
+   - Instala los archivos desktop de la terminal y de la ventana en `/usr/share/applications/`
    - Instala el icono en `/usr/share/icons/hicolor/256x256/apps/`
 5. **Creación del archivo control**: Genera el metadatos del paquete con dependencias
 6. **Empaquetamiento**: Construye el archivo `.deb`
@@ -38,7 +38,7 @@ El script `build_deb.sh` realiza las siguientes tareas:
 - Rust y Cargo
 - Las fuentes del proyecto con:
   - `Cargo.toml` (con versión)
-  - `packaging/debian/alquife.desktop`
+  - `packaging/debian/alquife.desktop` y `packaging/debian/alquife-gui.desktop`
   - Ícono en `icons/alquife.png` o `screenshots/alquife.png`
 
 ## Instalación del paquete
@@ -52,7 +52,7 @@ sudo apt install ./target/deb/alquife_*.deb
 ## Dependencias del paquete
 
 El `.deb` generado depende de:
-- `mpv` - Reproducción de audio
-- `pipewire` - Server de audio
-- `wireplumber` - Gestor de audio
-- `dbus` - Sistema de mensajería
+- `ffmpeg` - Reproducción de audio
+- `libasound2` y `libssl3` - Salida de sonido y conexiones seguras
+
+Recomienda las bibliotecas que usa la ventana (`alquife gui`): `libegl1`, `libwayland-client0`, `libwayland-egl1` y `libxkbcommon0`.
