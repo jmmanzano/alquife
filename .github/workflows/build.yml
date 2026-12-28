@@ -168,8 +168,10 @@ jobs:
           tag="${{ needs.release.outputs.release_tag }}"
           repo="${GITHUB_REPOSITORY}"
 
+          # The asset is named after the file; "file#text" would only set its label
+          cp target/release/alquife target/release/alquife-linux-x86_64
           gh release upload "$tag" \
-            "target/release/alquife#alquife-linux-x86_64" \
+            target/release/alquife-linux-x86_64 \
             target/debian/*.deb \
             --repo "$repo"
 
