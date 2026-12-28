@@ -2,13 +2,13 @@
 
 A terminal-based Subsonic music client written in Rust, powered by FFmpeg. Works on Windows and Linux.
 
-Alquife is a fork of [Ferrosonic](https://github.com/aarondill/ferrosonic) with enhanced FFmpeg audio playback, radio streaming support, and native Windows compilation.
+Alquife is a fork of [Ferrosonic](https://github.com/jaidaken/ferrosonic) with enhanced FFmpeg audio playback, radio streaming support, and native Windows compilation.
 
 ## Features
 
 - **FFmpeg audio playback** - High-quality audio streaming on Windows and Linux
 - **Artist/album browser** - Tree-based navigation with artist and album listings
-- **Winamp look** - Optional graphical window that uses classic Winamp skins (`alquife gui`)
+- **Graphical window** - Optional, compatible with classic Winamp skins (`alquife gui`)
 - **Playlists** - Browse and play server playlists with shuffle
 - **Internet radio** - Play radio stations configured on your Subsonic server, or search for them in Radio Browser
 - **Queue management** - Add, remove, reorder, shuffle, and skip low-rated songs
@@ -107,7 +107,7 @@ Requires: Rust toolchain, pkg-config, OpenSSL dev headers, and D-Bus dev headers
 alquife                    # Run with default config
 alquife -c config.toml     # Custom config file
 alquife -v                 # Verbose logging
-alquife gui                # Graphical window with a Winamp skin
+alquife gui                # Graphical window, compatible with classic Winamp skins
 alquife gui --skin my.wsz  # Try a skin without installing it
 ```
 
@@ -267,7 +267,13 @@ Alquife works with any Subsonic-compatible server:
 
 ## License
 
-Alquife is released under the MIT License.
+Alquife is released under the [MIT License](LICENSE). It contains code from [Ferrosonic](https://github.com/jaidaken/ferrosonic), also under the MIT License.
+
+The notices of the libraries and fonts included in the program are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), and `alquife --licenses` prints them. After changing the dependencies, update that file with `python3 packaging/third-party-licenses.py`.
+
+FFmpeg is a separate program with its own license, and is not part of Alquife.
+
+Alquife is not affiliated with or endorsed by Winamp or its owners. Winamp is a trademark of its respective owner, and is only mentioned to describe the format of the skins. Skins are not included and belong to their authors.
 
 ## Contributing
 

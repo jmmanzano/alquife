@@ -67,6 +67,8 @@ mkdir -p "$DEBIAN_DIR"
 install -Dm755 "$BIN_SRC" "$PKG_ROOT/usr/bin/$PKG_NAME"
 install -Dm644 "$DESKTOP_SRC" "$PKG_ROOT/usr/share/applications/$PKG_NAME.desktop"
 install -Dm644 "$ICON_SRC" "$PKG_ROOT/usr/share/icons/hicolor/256x256/apps/$PKG_NAME.png"
+install -Dm644 "$PROJECT_ROOT/LICENSE" "$PKG_ROOT/usr/share/doc/$PKG_NAME/copyright"
+install -Dm644 "$PROJECT_ROOT/THIRD-PARTY-LICENSES.txt" "$PKG_ROOT/usr/share/doc/$PKG_NAME/THIRD-PARTY-LICENSES.txt"
 
 cat > "$DEBIAN_DIR/control" <<EOF
 Package: $PKG_NAME

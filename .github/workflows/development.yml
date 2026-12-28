@@ -29,6 +29,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Update third-party licenses
+        run: python packaging/third-party-licenses.py
+
       - name: Build release binary
         env:
           # Do not depend on the Visual C++ redistributable being installed
@@ -79,6 +82,9 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Update third-party licenses
+        run: python3 packaging/third-party-licenses.py
 
       - name: Build release binary
         run: cargo build --release --locked

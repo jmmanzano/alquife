@@ -23,6 +23,7 @@ Assert ($LASTEXITCODE -eq 0) 'alquife.exe does not run'
 Assert (Test-Path "$app\ffmpeg.exe") 'ffmpeg.exe was not installed'
 & "$app\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
 Assert ($LASTEXITCODE -eq 0) 'ffmpeg.exe does not run'
+Assert ((Test-Path "$app\LICENSE") -and (Test-Path "$app\THIRD-PARTY-LICENSES.txt")) 'The licenses were not installed'
 Assert (Test-Path "$app\LICENSE-FFmpeg.txt") 'The FFmpeg license was not installed'
 Assert (UserPathHasApp) 'Alquife was not added to the PATH'
 $shortcuts = Join-Path ([Environment]::GetFolderPath('Programs')) 'Alquife*.lnk'

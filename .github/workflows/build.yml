@@ -73,6 +73,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Update third-party licenses
+        run: python packaging/third-party-licenses.py
+
       - name: Build release binary
         env:
           # Do not depend on the Visual C++ redistributable being installed
@@ -103,6 +106,7 @@ jobs:
           Copy-Item "packaging/windows/uninstall.bat" "$stageDir/uninstall.bat"
           Copy-Item "packaging/windows/INSTALL_GUIDE.md" "$stageDir/INSTALL_GUIDE.md"
           Copy-Item "icons/alquife.png" "$stageDir/alquife.png"
+          Copy-Item "LICENSE", "THIRD-PARTY-LICENSES.txt" $stageDir
 
           if (Test-Path $zipPath) {
             Remove-Item $zipPath -Force
@@ -154,6 +158,9 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Update third-party licenses
+        run: python3 packaging/third-party-licenses.py
 
       - name: Build release binary
         run: cargo build --release --locked

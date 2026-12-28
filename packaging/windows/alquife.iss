@@ -68,6 +68,7 @@ Source: "{#Root}\target\release\alquife.exe"; DestDir: "{app}"; Flags: ignorever
 Source: "{#Root}\icons\alquife.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; Windows looks for ffmpeg.exe next to alquife.exe before looking in the PATH
 Source: "{#FfmpegUrl}"; DestName: "ffmpeg.7z"; DestDir: "{tmp}\ffmpeg"; Hash: "{#FfmpegSha256}"; ExternalSize: {#FfmpegSize}; Tasks: ffmpeg; Flags: external download extractarchive recursesubdirs createallsubdirs ignoreversion deleteafterinstall
 Source: "{tmp}\ffmpeg\{#FfmpegName}\bin\ffmpeg.exe"; DestDir: "{app}"; Tasks: ffmpeg; Flags: external ignoreversion
