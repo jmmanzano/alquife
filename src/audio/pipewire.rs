@@ -11,17 +11,31 @@ pub struct PipeWireController {
     original_rate: Option<u32>,
     /// Current forced sample rate
     current_rate: Option<u32>,
+    /// Whether the rate was changed and has to be restored
+    changed: bool,
+}
+
+/// Rate to restore, kept on disk while the rate is forced. If the program dies
+/// without restoring it, the next run finds it here.
+fn marker_path() -> Option<std::path::PathBuf> {
+    crate::config::paths::config_dir().map(|dir| dir.join(".pipewire_rate"))
+}
+
+fn read_marker() -> Option<u32> {
+    std::fs::read_to_string(marker_path()?).ok()?.trim().parse().ok()
 }
 
 impl PipeWireController {
     /// Create a new PipeWire controller
     pub fn new() -> Self {
-        let original_rate = Self::get_current_rate_internal().ok();
+        let unrestored = read_marker();
+        let original_rate = unrestored.or_else(|| Self::get_current_rate_internal().ok());
         debug!("Original PipeWire sample rate: {:?}", original_rate);
 
         Self {
             original_rate,
             current_rate: None,
+            changed: unrestored.is_some(),
         }
     }
 
@@ -69,6 +83,14 @@ impl PipeWireController {
         }
 
         info!("Setting PipeWire sample rate to {} Hz", rate);
+        if !self.changed {
+            if let (Some(path), Some(original)) = (marker_path(), self.original_rate) {
+                if let Err(e) = std::fs::write(&path, original.to_string()) {
+                    debug!("Could not save the original sample rate: {}", e);
+                }
+            }
+            self.changed = true;
+        }
 
         let output = Command::new("pw-metadata")
             .arg("-n")
@@ -93,6 +115,9 @@ impl PipeWireController {
 
     /// Restore original sample rate
     pub fn restore_original(&mut self) -> Result<(), AudioError> {
+        if !self.changed {
+            return Ok(());
+        }
         if let Some(rate) = self.original_rate {
             if rate > 0 {
                 info!("Restoring original sample rate: {} Hz", rate);
@@ -101,6 +126,10 @@ impl PipeWireController {
                 info!("Clearing forced sample rate");
                 self.clear_forced_rate()?;
             }
+        }
+        self.changed = false;
+        if let Some(path) = marker_path() {
+            let _ = std::fs::remove_file(path);
         }
         Ok(())
     }

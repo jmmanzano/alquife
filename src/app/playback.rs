@@ -5,6 +5,16 @@ use crate::subsonic::models::InternetRadioStation;
 
 use super::*;
 
+/// Reconnection attempts for a radio station before giving up
+const MAX_RADIO_RETRIES: u8 = 5;
+
+fn correct_if_different(state: &mut AppState, song_id: &str, seconds: f64) {
+    let known = state.now_playing.song.as_ref().filter(|s| s.id == song_id).and_then(|s| s.duration);
+    if known.is_none_or(|known| (f64::from(known) - seconds).abs() > 1.5) {
+        state.correct_duration(song_id, seconds);
+    }
+}
+
 // ── Audio dispatch helpers -- delegate to FFmpeg ──────────────
 
 impl App {
@@ -22,9 +32,6 @@ impl App {
     }
     fn audio_toggle_pause(&mut self) -> Result<bool, AudioError> {
         self.ffmpeg.toggle_pause()
-    }
-    fn audio_is_paused(&mut self) -> Result<bool, AudioError> {
-        self.ffmpeg.is_paused()
     }
     fn audio_stop(&mut self) -> Result<(), AudioError> {
         self.ffmpeg.stop()
@@ -55,9 +62,6 @@ impl App {
     }
     fn audio_get_channels(&mut self) -> Result<Option<String>, AudioError> {
         self.ffmpeg.get_channels()
-    }
-    fn audio_is_idle(&mut self) -> Result<bool, AudioError> {
-        self.ffmpeg.is_idle()
     }
     fn audio_is_running(&self) -> bool {
         self.ffmpeg.is_running()
@@ -93,7 +97,7 @@ impl App {
         let min_rating = state.queue_state.min_playback_rating.min(5);
 
         (start..state.queue.len())
-            .find(|&idx| Self::song_passes_min_queue_rating(&state.queue[idx], min_rating))
+            .find(|&idx| Self::song_passes_min_queue_rating(&state.queue[idx], min_rating) && Self::is_available(&state, &state.queue[idx]))
     }
 
     async fn find_prev_playable_position_before(&self, before: usize) -> Option<usize> {
@@ -102,7 +106,12 @@ impl App {
 
         (0..before)
             .rev()
-            .find(|&idx| Self::song_passes_min_queue_rating(&state.queue[idx], min_rating))
+            .find(|&idx| Self::song_passes_min_queue_rating(&state.queue[idx], min_rating) && Self::is_available(&state, &state.queue[idx]))
+    }
+
+    /// Without a connection only the cached songs can be played
+    fn is_available(state: &AppState, song: &crate::subsonic::models::Child) -> bool {
+        state.connected || crate::cache::SongCache::peek(&state.config, &song.id).is_some()
     }
 
     async fn maybe_extend_queue_with_similar(&mut self) {
@@ -149,7 +158,8 @@ impl App {
                 .collect::<std::collections::HashSet<_>>()
         };
 
-        match client.get_similar_songs(&seed_song.id, 10).await {
+        let shared = self.state.clone();
+        tokio::spawn(async move { match client.get_similar_songs(&seed_song.id, 10).await {
             Ok(mut similar) => {
                 similar.retain(|song| song.id != seed_song.id && !existing_ids.contains(&song.id));
 
@@ -160,7 +170,9 @@ impl App {
 
                 let added = similar.len();
                 {
-                    let mut state = self.state.write().await;
+                    let mut state = shared.write().await;
+                    // The queue was replaced or extended in the meantime
+                    if state.queue.last().map(|s| s.id.as_str()) != Some(seed_song.id.as_str()) { return; }
                     state.queue.extend(similar);
                     state.notify(format!("Auto-added {} similar songs", added));
                 }
@@ -170,18 +182,11 @@ impl App {
                     added, seed_song.title
                 );
 
-                let current_pos = {
-                    let state = self.state.read().await;
-                    state.queue_position
-                };
-                if let Some(current_pos) = current_pos {
-                    self.preload_next_track(current_pos).await;
-                }
             }
             Err(e) => {
                 warn!("Failed to fetch similar songs: {}", e);
             }
-        }
+        } });
     }
 
     /// Update playback position and audio info from FFmpeg
@@ -199,33 +204,6 @@ impl App {
         // Check for track advancement
         if is_playing {
             self.maybe_extend_queue_with_similar().await;
-
-            // Early transition: if near end of track and no preloaded next track,
-            // advance immediately instead of waiting for idle detection
-            {
-                let state = self.state.read().await;
-                let time_remaining = state.now_playing.duration - state.now_playing.position;
-                let min_rating = state.queue_state.min_playback_rating.min(5);
-                let has_next = state
-                    .queue_position
-                    .map(|p| {
-                        ((p + 1)..state.queue.len()).any(|idx| {
-                            Self::song_passes_min_queue_rating(&state.queue[idx], min_rating)
-                        })
-                    })
-                    .unwrap_or(false);
-                drop(state);
-
-                if has_next && time_remaining > 0.0 && time_remaining < 2.0 {
-                    if let Ok(count) = self.audio_get_playlist_count() {
-                        if count < 2 {
-                            info!("Near end of track with no preloaded next — advancing early");
-                            let _ = self.next_track().await;
-                            return;
-                        }
-                    }
-                }
-            }
 
             // Re-preload if the appended track was lost
             if let Ok(count) = self.audio_get_playlist_count() {
@@ -295,14 +273,26 @@ impl App {
                 }
             }
 
-            // Check if MPV went idle (track ended, no preloaded track)
-            if let Ok(idle) = self.audio_is_idle() {
-                if idle {
-                    info!("Track ended, advancing to next");
-                    let _ = self.next_track().await;
+            // Check if the track was heard to the end
+            if self.ffmpeg.is_drained() {
+                if self.state.read().await.playing_radio {
+                    self.handle_radio_drop().await;
                     return;
                 }
+                if !self.ffmpeg.has_audio() {
+                    let mut state = self.state.write().await;
+                    let title = state.now_playing.song.as_ref().map(|s| s.title.clone()).unwrap_or_default();
+                    warn!("No audio could be decoded from '{}'", title);
+                    state.notify_error(format!("Could not play: {}", title));
+                }
+                info!("Track ended, advancing to next");
+                let _ = self.next_track().await;
+                return;
             }
+        }
+        if self.radio_retries > 0 && self.audio_get_time_pos().is_ok_and(|p| p > 15.0) {
+            // The station has been sounding for a while: forget the past cuts
+            self.radio_retries = 0;
         }
 
         // Get position from FFmpeg
@@ -311,25 +301,13 @@ impl App {
             state.now_playing.position = position;
         }
 
-        // Get duration if not set
-        {
-            let state = self.state.read().await;
-            if state.now_playing.duration <= 0.0 {
-                drop(state);
-                if let Ok(duration) = self.audio_get_duration() {
-                    if duration > 0.0 {
-                        let mut state = self.state.write().await;
-                        state.now_playing.duration = duration;
-                    }
-                }
-            }
-        }
+        self.update_real_duration().await;
 
         // Get audio properties - keep polling until we get valid values
         // MPV may not have them ready immediately when playback starts
         {
             let state = self.state.read().await;
-            let need_sample_rate = state.now_playing.sample_rate.is_none();
+            let need_sample_rate = state.now_playing.sample_rate.is_none() && !self.ffmpeg.is_loading();
             drop(state);
 
             if need_sample_rate {
@@ -366,12 +344,103 @@ impl App {
             }
         }
 
-        // Update MPRIS properties to keep external clients in sync (Unix only)
-        #[cfg(unix)]
-        if let Some(ref server) = self.mpris_server {
-            if let Err(e) = update_mpris_properties(server, &self.state).await {
-                debug!("Failed to update MPRIS properties: {}", e);
+    }
+
+    /// Start the track that was loading, and report audio problems
+    pub(super) async fn poll_audio(&mut self) {
+        if let Err(e) = self.ffmpeg.poll() {
+            self.playback_failed(e).await;
+        }
+        let route_error = self.ffmpeg.route_error();
+        if route_error != self.last_route_error {
+            if let Some(e) = &route_error {
+                self.state.write().await.notify_for(
+                    format!("Not playing on the selected device: {}", e), true, Duration::from_secs(5),
+                );
             }
+            self.last_route_error = route_error;
+        }
+    }
+
+    async fn playback_failed(&mut self, e: AudioError) {
+        error!("Failed to play: {}", e);
+        let _ = self.audio_stop();
+        let mut state = self.state.write().await;
+        state.now_playing.state = PlaybackState::Stopped;
+        state.now_playing.position = 0.0;
+        state.playing_radio = false;
+        state.notify_error(format!("Audio error: {}", e));
+    }
+
+    /// Stop at the end of the queue, keeping the queue
+    async fn stop_at_end(&mut self, message: Option<&str>) {
+        let _ = self.audio_stop();
+        let mut state = self.state.write().await;
+        state.now_playing.state = PlaybackState::Stopped;
+        state.now_playing.position = 0.0;
+        if let Some(message) = message {
+            state.notify(message);
+        }
+    }
+
+    /// The radio stream ended: reconnect a few times before giving up
+    async fn handle_radio_drop(&mut self) {
+        match self.radio_retry_at {
+            None if self.radio_retries >= MAX_RADIO_RETRIES => {
+                warn!("Radio stream lost");
+                self.stop_at_end(None).await;
+                let mut state = self.state.write().await;
+                state.playing_radio = false;
+                state.notify_for("The station is not responding; playback stopped", true, Duration::from_secs(5));
+            }
+            None => {
+                self.radio_retries += 1;
+                let wait = Duration::from_secs(2 * u64::from(self.radio_retries));
+                self.radio_retry_at = Some(std::time::Instant::now() + wait);
+                info!("Radio stream ended, reconnecting in {:?}", wait);
+                self.state.write().await.notify_for(
+                    format!("Radio disconnected, reconnecting ({}/{})", self.radio_retries, MAX_RADIO_RETRIES), true, wait,
+                );
+            }
+            Some(at) if std::time::Instant::now() >= at => {
+                self.radio_retry_at = None;
+                if let Some(url) = self.ffmpeg.get_current_url() {
+                    if let Err(e) = self.audio_loadfile(&url) {
+                        self.playback_failed(e).await;
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Replace the duration given by the server with the real one when they differ.
+    /// Files without a VBR header can be reported as several times longer.
+    async fn update_real_duration(&mut self) {
+        let (id, config) = {
+            let state = self.state.read().await;
+            if state.playing_radio { return; }
+            let Some(song) = &state.now_playing.song else { return };
+            (song.id.clone(), state.config.clone())
+        };
+        if self.measured_song.as_deref() == Some(id.as_str()) { return; }
+
+        if let Some(path) = crate::cache::SongCache::peek(&config, &id) {
+            self.measured_song = Some(id.clone());
+            let shared = self.state.clone();
+            tokio::spawn(async move {
+                let measured = tokio::task::spawn_blocking(move || FfmpegController::measure_duration(&path)).await;
+                if let Ok(Some(seconds)) = measured {
+                    correct_if_different(&mut *shared.write().await, &id, seconds);
+                }
+            });
+            return;
+        }
+        // Not cached: the length is known when the whole song has been decoded
+        let decoded = self.audio_get_duration().unwrap_or(0.0);
+        if decoded > 0.0 {
+            self.measured_song = Some(id.clone());
+            correct_if_different(&mut *self.state.write().await, &id, decoded);
         }
     }
 
@@ -451,35 +520,43 @@ impl App {
         let state = self.state.read().await;
         let queue_len = state.queue.len();
         let current_pos = state.queue_position;
+        let next_after_removed = state.next_after_removed;
+        let connected = state.connected;
+        let playing_radio = state.playing_radio;
         drop(state);
 
         if queue_len == 0 {
+            // The last song was removed from the queue while it was playing
+            if !playing_radio && self.ffmpeg.is_idle() {
+                self.stop_at_end(None).await;
+            }
             return Ok(());
         }
 
-        let Some(current_pos) = current_pos else {
+        // If the current song was removed from the queue, continue with the one after it
+        let Some(start) = current_pos.map(|pos| pos + 1).or(next_after_removed) else {
             info!("Reached end of queue");
-            let _ = self.audio_stop();
-            let mut state = self.state.write().await;
-            state.now_playing.state = PlaybackState::Stopped;
-            state.now_playing.position = 0.0;
+            self.stop_at_end(None).await;
             return Ok(());
         };
 
-        let next_pos = match self.find_next_playable_position_from(current_pos + 1).await {
-            Some(pos) => pos,
-            None => {
-                info!("Reached end of playable queue for current rating filter");
-                let _ = self.audio_stop();
-                let mut state = self.state.write().await;
-                state.now_playing.state = PlaybackState::Stopped;
-                state.now_playing.position = 0.0;
-                state.notify("No more playable songs for the current min rating filter");
-                return Ok(());
-            }
+        let Some(next_pos) = self.find_next_playable_position_from(start).await else {
+            info!("No more playable songs in the queue");
+            let message = if start >= queue_len {
+                None
+            } else if connected {
+                Some("No more playable songs for the current min rating filter")
+            } else {
+                Some("Offline: no more cached songs in the queue")
+            };
+            self.stop_at_end(message).await;
+            return Ok(());
         };
 
-        self.play_queue_position(next_pos).await
+        if !self.start_queue_position(next_pos).await {
+            self.stop_at_end(None).await;
+        }
+        Ok(())
     }
 
     /// Play previous track in queue (or restart current if < 3 seconds in)
@@ -523,16 +600,26 @@ impl App {
 
     /// Play a specific position in the queue
     pub(super) async fn play_queue_position(&mut self, pos: usize) -> Result<(), Error> {
+        self.start_queue_position(pos).await;
+        Ok(())
+    }
+
+    /// Play the first playable song from `pos` on. Returns whether one could be started.
+    async fn start_queue_position(&mut self, pos: usize) -> bool {
         let Some(play_pos) = self.find_next_playable_position_from(pos).await else {
             let mut state = self.state.write().await;
-            state.notify("No playable songs match current min rating filter");
-            return Ok(());
+            if state.connected {
+                state.notify("No playable songs match current min rating filter");
+            } else {
+                state.notify_error("Offline: this song and the following ones are not cached");
+            }
+            return false;
         };
 
         let state = self.state.read().await;
         let song = match state.queue.get(play_pos) {
             Some(s) => s.clone(),
-            None => return Ok(()),
+            None => return false,
         };
         drop(state);
 
@@ -542,7 +629,7 @@ impl App {
             path.to_string_lossy().into_owned()
         } else if !connected {
             self.state.write().await.notify_error("Song is not cached and the server is offline");
-            return Ok(());
+            return false;
         } else if let Some(ref client) = self.subsonic {
             match client.get_stream_url(&song.id) {
                 Ok(url) => url,
@@ -550,16 +637,18 @@ impl App {
                     error!("Failed to get stream URL: {}", e);
                     let mut state = self.state.write().await;
                     state.notify_error(format!("Failed to get stream URL: {}", e));
-                    return Ok(());
+                    return false;
                 }
             }
         } else {
-            return Ok(());
+            return false;
         };
 
         let notifications_enabled = {
             let mut state = self.state.write().await;
             state.queue_position = Some(play_pos);
+            state.next_after_removed = None;
+            state.playing_radio = false;
             state.now_playing.song = Some(song.clone());
             state.now_playing.state = PlaybackState::Playing;
             state.now_playing.position = 0.0;
@@ -578,14 +667,13 @@ impl App {
         self.last_auto_similar_seed_id = None;
 
         info!("Playing: {} (queue pos {})", song.title, play_pos);
-        if self.audio_is_paused().unwrap_or(false) {
-            let _ = self.audio_resume();
-        }
+        self.play_request += 1;
+        self.measured_song = None;
+        self.radio_retries = 0;
+        self.radio_retry_at = None;
         if let Err(e) = self.audio_loadfile(&stream_url) {
-            error!("Failed to play: {}", e);
-            let mut state = self.state.write().await;
-            state.notify_error(format!("Audio error: {}", e));
-            return Ok(());
+            self.playback_failed(e).await;
+            return false;
         }
 
         if connected && crate::cache::SongCache::lookup(&config, &song.id).is_none() {
@@ -594,7 +682,7 @@ impl App {
 
         self.preload_next_track(play_pos).await;
 
-        Ok(())
+        true
     }
 
     /// Pre-load the next track into FFmpeg's playlist for gapless playback
@@ -643,6 +731,7 @@ impl App {
     pub(super) async fn stop_playback(&mut self) -> Result<(), Error> {
         let _ = self.audio_stop();
         self.last_auto_similar_seed_id = None;
+        self.play_request += 1;
 
         let mut state = self.state.write().await;
         state.now_playing.state = PlaybackState::Stopped;
@@ -655,6 +744,8 @@ impl App {
         state.now_playing.channels = None;
         state.queue.clear();
         state.queue_position = None;
+        state.queue_state.selected = None;
+        state.next_after_removed = None;
         state.playing_radio = false;
         Ok(())
     }
@@ -664,6 +755,9 @@ impl App {
         // Stop any current playback first
         let _ = self.audio_stop();
         self.last_auto_similar_seed_id = None;
+        self.play_request += 1;
+        self.radio_retries = 0;
+        self.radio_retry_at = None;
 
         let stream_url = station.stream_url.clone();
 
@@ -697,6 +791,7 @@ impl App {
             state.playing_radio = true;
             state.queue.clear();
             state.queue_position = None;
+            state.next_after_removed = None;
             state.now_playing.song = Some(pseudo_song.clone());
             state.now_playing.state = PlaybackState::Playing;
             state.now_playing.position = 0.0;

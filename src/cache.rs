@@ -26,6 +26,11 @@ impl SongCache {
             p
         })
     }
+    /// Path of a cached song, without marking it as recently used
+    pub fn peek(config: &Config, id: &str) -> Option<PathBuf> {
+        if config.cache_size_gb == 0 { return None; }
+        Self::path(config, id).filter(|p| p.is_file())
+    }
     pub fn songs(config: &Config) -> Vec<Child> {
         if config.cache_size_gb == 0 { return vec![]; }
         let Some(dir) = Self::namespace(config) else { return vec![] };
@@ -105,7 +110,7 @@ impl SongCache {
         let path = Self::path(&config, &song.id).ok_or("Cache directory unavailable")?;
         let parent = path.parent().ok_or("Cache directory unavailable")?;
         tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
-        let mut response = reqwest::Client::new().get(url).timeout(std::time::Duration::from_secs(600)).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+        let mut response = reqwest::Client::new().get(url).timeout(std::time::Duration::from_secs(600)).send().await.map_err(|e| e.without_url().to_string())?.error_for_status().map_err(|e| e.without_url().to_string())?;
         if response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|s| s.contains("json") || s.contains("xml") || s.contains("text/html")) {
             return Err("Server returned an error instead of audio".into());
         }
@@ -113,7 +118,7 @@ impl SongCache {
         let temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         let mut file = tokio::fs::File::from_std(temp.reopen().map_err(|e| e.to_string())?);
         let mut size = 0u64;
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url().to_string())? {
             size += chunk.len() as u64;
             if size > limit { return Err("Song exceeds cache limit".into()); }
             file.write_all(&chunk).await.map_err(|e| e.to_string())?;

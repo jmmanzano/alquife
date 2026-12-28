@@ -61,18 +61,16 @@ impl App {
                         drop(state);
 
                         match SubsonicClient::new(&url, &user, &pass) {
-                            Ok(client) => match client.ping().await {
-                                Ok(_) => {
-                                    let mut state = self.state.write().await;
-                                    state.server_state.status =
-                                        Some("Connection successful!".to_string());
-                                }
-                                Err(e) => {
-                                    let mut state = self.state.write().await;
-                                    state.server_state.status =
-                                        Some(format!("Connection failed: {}", e));
-                                }
-                            },
+                            Ok(client) => {
+                                let shared = self.state.clone();
+                                tokio::spawn(async move {
+                                    let status = match client.ping().await {
+                                        Ok(()) => "Connection successful!".to_string(),
+                                        Err(e) => format!("Connection failed: {}", e),
+                                    };
+                                    shared.write().await.server_state.status = Some(status);
+                                });
+                            }
                             Err(e) => {
                                 let mut state = self.state.write().await;
                                 state.server_state.status = Some(format!("Invalid URL: {}", e));
@@ -94,11 +92,11 @@ impl App {
                         let user = state.config.username.clone();
                         let pass = state.config.password.clone();
 
-                        match state.config.save_default() {
+                        match state.config.save() {
                             Ok(_) => {
                                 info!("Config saved successfully");
                                 state.server_state.status =
-                                    Some("Saved! Connecting...".to_string());
+                                    Some(SAVED_CONNECTING.to_string());
                             }
                             Err(e) => {
                                 info!("Config save failed: {}", e);
@@ -117,19 +115,10 @@ impl App {
                                 self.cover_key = None;
                                 self.cover_protocol = None;
                                 if let Some(task) = self.connection_task.take() { task.abort(); }
+                                // The main loop connects, loads the library and reports the result
                                 self.state.write().await.connected = false;
-                                self.last_connection_check = std::time::Instant::now() - std::time::Duration::from_secs(30);
+                                self.last_connection_check = None;
                                 self.subsonic = Some(client);
-                                let connected = if let Some(client) = &self.subsonic {
-                                    matches!(tokio::time::timeout(std::time::Duration::from_secs(2), client.ping()).await, Ok(Ok(())))
-                                } else { false };
-                                if connected {
-                                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), self.load_initial_data()).await;
-                                }
-                                let mut state = self.state.write().await;
-                                state.connected = connected;
-                                state.server_state.status =
-                                    Some(if connected { "Connected" } else { "Saved; server offline" }.to_string());
                             }
                             Err(e) => {
                                 let mut state = self.state.write().await;

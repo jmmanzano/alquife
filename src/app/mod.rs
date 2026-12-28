@@ -14,6 +14,7 @@ mod input_settings;
 mod mouse;
 mod mouse_artists;
 mod mouse_playlists;
+mod library;
 pub mod offline;
 mod playback;
 mod radio_manager;
@@ -41,7 +42,7 @@ use crate::audio::pipewire::PipeWireController;
 use crate::config::Config;
 use crate::error::{Error, UiError};
 #[cfg(unix)]
-use crate::mpris::server::{start_mpris_server, update_mpris_properties, MprisPlayer};
+use crate::mpris::server::{start_mpris_server, update_mpris_properties, MprisPlayer, MprisSnapshot};
 use crate::subsonic::SubsonicClient;
 use crate::ui;
 
@@ -50,6 +51,9 @@ pub use state::*;
 
 /// Channel buffer size
 const CHANNEL_SIZE: usize = 256;
+
+/// Server page status while the saved connection is being checked
+const SAVED_CONNECTING: &str = "Saved! Connecting...";
 
 pub struct App {
     /// Shared application state
@@ -80,12 +84,28 @@ pub struct App {
     cover_picker: ratatui_image::picker::Picker,
     cover_protocol: Option<ratatui_image::protocol::StatefulProtocol>,
     cache: crate::cache::SongCache,
+    /// Problem found before the interface was ready, shown when it starts
+    startup_error: Option<String>,
     cache_task: Option<tokio::task::JoinHandle<()>>,
-    connection_task: Option<tokio::task::JoinHandle<bool>>,
-    last_connection_check: std::time::Instant,
+    connection_task: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    /// None = check now
+    last_connection_check: Option<std::time::Instant>,
+    /// Results of background requests that continue in the main loop
+    events_tx: mpsc::UnboundedSender<library::AppEvent>,
+    events_rx: mpsc::UnboundedReceiver<library::AppEvent>,
+    /// Number of the latest request to play something
+    play_request: u64,
+    /// Song whose real duration has already been looked up
+    measured_song: Option<String>,
+    radio_retries: u8,
+    radio_retry_at: Option<std::time::Instant>,
+    last_route_error: Option<String>,
     /// MPRIS D-Bus server (Unix / D-Bus only)
     #[cfg(unix)]
     mpris_server: Option<mpris_server::Server<MprisPlayer>>,
+    /// Last state announced through MPRIS
+    #[cfg(unix)]
+    mpris_snapshot: Option<MprisSnapshot>,
 }
 
 #[cfg(test)]
@@ -121,6 +141,116 @@ mod cover_tests {
     }
 }
 
+/// Leave the terminal usable if the program panics
+fn restore_terminal_on_panic() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        error!("Panic: {}", panic);
+        // A panic in a background thread does not close the interface
+        if std::thread::current().name() == Some("main") {
+            let _ = disable_raw_mode();
+            #[cfg(not(windows))]
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture, crossterm::cursor::Show);
+            default_hook(panic);
+        }
+    }));
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn song(id: &str) -> crate::subsonic::models::Child {
+        serde_json::from_str(&format!(r#"{{"id":"{id}","title":"{id}"}}"#)).unwrap()
+    }
+
+    /// App with a server that does not answer and no sound card
+    async fn app_with_queue(ids: &[&str]) -> App {
+        let mut config = Config::new();
+        config.base_url = "http://127.0.0.1:1/".into();
+        config.username = "user".into();
+        config.password = "password".into();
+        config.cache_size_gb = 0;
+        let app = App::new(config);
+        {
+            let mut state = app.state.write().await;
+            state.page = Page::Queue;
+            state.connected = true;
+            state.queue = ids.iter().map(|id| song(id)).collect();
+        }
+        app
+    }
+
+    async fn press(app: &mut App, c: char) {
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn moving_songs_after_the_queue_shrinks_does_not_panic() {
+        let mut app = app_with_queue(&["a", "b"]).await;
+        app.state.write().await.queue_state.selected = Some(9);
+        press(&mut app, 'K').await;
+        assert_eq!(app.state.read().await.queue[0].id, "b");
+        press(&mut app, 'C').await;
+        press(&mut app, 'J').await;
+        press(&mut app, 'K').await;
+        assert!(app.state.read().await.queue.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_the_current_song_continues_with_the_following_one() {
+        let mut app = app_with_queue(&["a", "b", "c", "d"]).await;
+        {
+            let mut state = app.state.write().await;
+            state.queue_position = Some(2);
+            state.queue_state.selected = Some(2);
+        }
+        press(&mut app, 'd').await;
+        app.state.write().await.queue_state.selected = Some(0);
+        press(&mut app, 'd').await;
+        app.next_track().await.unwrap();
+        let state = app.state.read().await;
+        assert_eq!(state.now_playing.song.as_ref().unwrap().id, "d");
+    }
+
+    #[tokio::test]
+    async fn a_song_replaces_the_radio_and_a_failure_is_not_shown_as_playing() {
+        let mut app = app_with_queue(&["a"]).await;
+        app.state.write().await.playing_radio = true;
+        app.play_queue_position(0).await.unwrap();
+        let state = app.state.read().await;
+        assert!(!state.playing_radio);
+        assert_eq!(state.now_playing.state, PlaybackState::Stopped);
+        assert!(state.notification.as_ref().unwrap().is_error);
+    }
+
+    #[tokio::test]
+    async fn offline_queue_without_cached_songs_stops() {
+        let mut app = app_with_queue(&["a", "b"]).await;
+        {
+            let mut state = app.state.write().await;
+            state.connected = false;
+            state.queue_position = Some(0);
+            state.now_playing.state = PlaybackState::Playing;
+        }
+        app.next_track().await.unwrap();
+        assert_eq!(app.state.read().await.now_playing.state, PlaybackState::Stopped);
+    }
+
+    #[test]
+    fn real_duration_replaces_the_estimate() {
+        let mut state = AppState { queue: vec![song("a"), song("b")], ..Default::default() };
+        state.queue[0].duration = Some(1402);
+        state.now_playing.song = Some(state.queue[0].clone());
+        state.correct_duration("a", 227.3);
+        assert_eq!(state.queue[0].duration, Some(227));
+        assert_eq!(state.queue[1].duration, None);
+        assert_eq!(state.now_playing.duration, 227.3);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct QueueSnapshot {
     queue: Vec<crate::subsonic::models::Child>,
@@ -153,6 +283,7 @@ impl App {
     /// Create a new application instance
     pub fn new(config: Config) -> Self {
         let (audio_tx, audio_rx) = mpsc::channel(CHANNEL_SIZE);
+        let (events_tx, events_rx) = mpsc::unbounded_channel();
 
         let state = new_shared_state(config.clone());
 
@@ -169,8 +300,9 @@ impl App {
         };
 
         // Apply saved audio sink so CPAL streams go to the right device from startup
+        #[cfg(target_os = "linux")]
         if let Some(ref sink) = config.audio_output_device {
-            std::env::set_var("PULSE_SINK", sink);
+            crate::audio::set_stream_target(Some(sink));
         }
 
         Self {
@@ -190,16 +322,61 @@ impl App {
             cover_picker: ratatui_image::picker::Picker::halfblocks(),
             cover_protocol: None,
             cache: crate::cache::SongCache::default(),
+            startup_error: None,
             cache_task: None,
             connection_task: None,
-            last_connection_check: std::time::Instant::now() - Duration::from_secs(30),
+            last_connection_check: None,
+            events_tx,
+            events_rx,
+            play_request: 0,
+            measured_song: None,
+            radio_retries: 0,
+            radio_retry_at: None,
+            last_route_error: None,
             #[cfg(unix)]
             mpris_server: None,
+            #[cfg(unix)]
+            mpris_snapshot: None,
+        }
+    }
+
+    /// Show a message as soon as the interface starts
+    pub fn set_startup_error(&mut self, message: Option<String>) {
+        self.startup_error = message;
+    }
+
+    pub fn shared_state(&self) -> SharedState {
+        self.state.clone()
+    }
+
+    /// Leave in order when the terminal window is closed or the process is terminated,
+    /// so that the system's sample rate is restored.
+    #[cfg(unix)]
+    fn quit_on_signals(&self) {
+        use tokio::signal::unix::{signal, SignalKind};
+        let kinds = [SignalKind::hangup(), SignalKind::terminate(), SignalKind::interrupt()];
+        for kind in kinds {
+            let Ok(mut stream) = signal(kind) else { continue };
+            let shared = self.state.clone();
+            tokio::spawn(async move {
+                stream.recv().await;
+                info!("Signal received, quitting");
+                shared.write().await.should_quit = true;
+                // Without a terminal the main loop may never come back
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                warn!("The interface did not close in time, exiting");
+                let _ = PipeWireController::new().restore_original();
+                std::process::exit(1);
+            });
         }
     }
 
     /// Run the application
     pub async fn run(&mut self) -> Result<(), Error> {
+        // Undo the sample rate left behind if the previous run was killed
+        if let Err(e) = self.pipewire.restore_original() {
+            warn!("Could not restore the sample rate: {}", e);
+        }
         self.cache.trim(self.state.read().await.config.cache_size_gb).await;
         // Initialize FFmpeg backend (only supported backend)
         if FfmpegController::check_available() {
@@ -257,7 +434,11 @@ impl App {
         // Apply equalizer selection to the selected audio backend.
         self.apply_equalizer_from_state().await;
 
+        #[cfg(unix)]
+        self.quit_on_signals();
+
         // Setup terminal
+        restore_terminal_on_panic();
         enable_raw_mode().map_err(UiError::TerminalInit)?;
         let mut stdout = io::stdout();
         #[cfg(not(windows))]
@@ -291,7 +472,12 @@ impl App {
             match tokio::time::timeout(Duration::from_secs(2), client.ping()).await {
                 Ok(Ok(())) => {
                     self.state.write().await.connected = true;
-                    let _ = tokio::time::timeout(Duration::from_secs(3), self.load_initial_data()).await;
+                    let load = library::load_library(client, &self.state);
+                    if tokio::time::timeout(Duration::from_secs(3), load).await.is_err() {
+                        // Large library or slow network: start now and finish in the background
+                        self.state.write().await.notify_for("Loading library...", false, Duration::from_secs(10));
+                        self.spawn_library_load(true);
+                    }
                 },
                 _ => warn!("Server unavailable at startup; restoring local state"),
             }
@@ -307,6 +493,10 @@ impl App {
                 state.offline_selected = (!state.offline_songs.is_empty()).then_some(0);
                 if !state.offline_songs.is_empty() { state.page = Page::Artists; }
             }
+        }
+
+        if let Some(message) = self.startup_error.take() {
+            self.state.write().await.notify_for(message, true, Duration::from_secs(15));
         }
 
         // Main event loop
@@ -338,60 +528,6 @@ impl App {
 
         info!("Terminal restored");
         result
-    }
-
-    /// Load initial data from server
-    async fn load_initial_data(&mut self) {
-        if let Some(ref client) = self.subsonic {
-            // Load artists
-            match client.get_artists().await {
-                Ok(artists) => {
-                    let mut state = self.state.write().await;
-                    let count = artists.len();
-                    state.artists.artists = artists;
-                    // Select first artist by default
-                    if count > 0 {
-                        state.artists.selected_index = Some(0);
-                    }
-                    info!("Loaded {} artists", count);
-                }
-                Err(e) => {
-                    error!("Failed to load artists: {}", e);
-                    let mut state = self.state.write().await;
-                    state.notify_error(format!("Failed to load artists: {}", e));
-                }
-            }
-
-            // Load playlists
-            match client.get_playlists().await {
-                Ok(playlists) => {
-                    let mut state = self.state.write().await;
-                    let count = playlists.len();
-                    state.playlists.playlists = playlists;
-                    info!("Loaded {} playlists", count);
-                }
-                Err(e) => {
-                    error!("Failed to load playlists: {}", e);
-                    // Don't show error for playlists if artists loaded
-                }
-            }
-
-            // Load internet radio stations
-            match client.get_internet_radio_stations().await {
-                Ok(stations) => {
-                    let mut state = self.state.write().await;
-                    let count = stations.len();
-                    if count > 0 {
-                        state.radio.selected = Some(0);
-                    }
-                    state.radio.stations = stations;
-                    info!("Loaded {} radio stations", count);
-                }
-                Err(e) => {
-                    error!("Failed to load radio stations: {}", e);
-                }
-            }
-        }
     }
 
     async fn load_persisted_queue(&mut self) {
@@ -721,7 +857,8 @@ impl App {
             self.update_connection().await;
             self.update_queue_cover().await;
             // Determine tick rate for UI updates
-            let tick_rate = Duration::from_millis(100);
+            // While a track loads, check often so that it starts right away
+            let tick_rate = Duration::from_millis(if self.ffmpeg.is_loading() { 20 } else { 100 });
 
             // Draw UI
             {
@@ -745,6 +882,9 @@ impl App {
                 self.handle_event(event).await?;
             }
 
+            self.handle_app_events().await;
+            self.poll_audio().await;
+
             // Process any pending audio actions (from MPRIS)
             while let Ok(action) = self.audio_rx.try_recv() {
                 match action {
@@ -767,6 +907,7 @@ impl App {
                     }
                     AudioAction::SetVolume(vol) => {
                         let _ = self.audio_set_volume(vol);
+                        self.state.write().await.volume = vol.clamp(0, 100);
                     }
                 }
             }
@@ -776,9 +917,16 @@ impl App {
 
             // Update playback position every ~500ms
             let now = std::time::Instant::now();
-            if now.duration_since(last_playback_update) >= Duration::from_millis(500) {
+            // and right away when a track ends, so that the next one follows it closely
+            if now.duration_since(last_playback_update) >= Duration::from_millis(500) || self.ffmpeg.is_drained() {
                 last_playback_update = now;
                 self.update_playback_info().await;
+                #[cfg(unix)]
+                if let Some(ref server) = self.mpris_server {
+                    if let Err(e) = update_mpris_properties(server, &self.state, &mut self.mpris_snapshot).await {
+                        tracing::debug!("Failed to update MPRIS properties: {}", e);
+                    }
+                }
             }
 
             // Check for notification auto-clear (after 2 seconds)
@@ -801,11 +949,18 @@ impl App {
     async fn update_connection(&mut self) {
         if self.connection_task.as_ref().is_some_and(|t| t.is_finished()) {
             if let Some(task) = self.connection_task.take() {
-                let connected = task.await.unwrap_or(false);
+                let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+                let connected = result.is_ok();
                 let was_connected = {
                     let mut state = self.state.write().await;
                     let previous = state.connected;
                     state.connected = connected;
+                    if state.server_state.status.as_deref() == Some(SAVED_CONNECTING) {
+                        state.server_state.status = Some(match &result {
+                            Ok(()) => "Connected".to_string(),
+                            Err(e) => format!("Saved, but the connection failed: {}", e),
+                        });
+                    }
                     if !connected && previous {
                         state.offline_songs = crate::cache::SongCache::songs(&state.config);
                         state.offline_selected = (!state.offline_songs.is_empty()).then_some(0);
@@ -813,28 +968,18 @@ impl App {
                     previous
                 };
                 if connected && !was_connected {
-                    if let Some(client) = self.subsonic.clone() {
-                        let state = self.state.clone();
-                        let identity = { let state = state.read().await; (state.config.base_url.clone(), state.config.username.clone()) };
-                        tokio::spawn(async move {
-                            let artists = client.get_artists().await;
-                            let playlists = client.get_playlists().await;
-                            let stations = client.get_internet_radio_stations().await;
-                            let mut state = state.write().await;
-                            if (state.config.base_url.clone(), state.config.username.clone()) != identity { return; }
-                            if let Ok(artists) = artists { state.artists.artists = artists; if !state.artists.artists.is_empty() && state.artists.selected_index.is_none() { state.artists.selected_index = Some(0); } }
-                            if let Ok(playlists) = playlists { state.playlists.playlists = playlists; }
-                            if let Ok(stations) = stations { state.radio.stations = stations; }
-                        });
-                    }
+                    self.spawn_library_load(false);
                 }
             }
         }
-        if self.connection_task.is_none() && self.last_connection_check.elapsed() >= Duration::from_secs(10) {
-            self.last_connection_check = std::time::Instant::now();
+        if self.connection_task.is_none() && self.last_connection_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+            self.last_connection_check = Some(std::time::Instant::now());
             if let Some(client) = self.subsonic.clone() {
                 self.connection_task = Some(tokio::spawn(async move {
-                    matches!(tokio::time::timeout(Duration::from_secs(3), client.ping()).await, Ok(Ok(())))
+                    match tokio::time::timeout(Duration::from_secs(3), client.ping()).await {
+                        Ok(result) => result.map_err(|e| e.to_string()),
+                        Err(_) => Err("the server does not respond".to_string()),
+                    }
                 }));
             } else { self.state.write().await.connected = false; }
         }

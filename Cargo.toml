@@ -61,9 +61,6 @@ cpal = "0.17.3"
 # Version comparison for auto-updates
 semver = "1.0"
 
-# ZIP extraction for auto-updates
-zip = "0.6"
-
 # Time utilities
 chrono = "0.4"
 

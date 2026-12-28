@@ -1,5 +1,4 @@
 use crossterm::event::{self, KeyCode};
-use tracing::info;
 
 use crate::error::Error;
 
@@ -63,12 +62,7 @@ impl App {
                 } else { None };
                 drop(state);
                 if let Some(song) = song { self.cache_songs(vec![song], true).await; }
-                else if let (Some(id), Some(client)) = (album, self.subsonic.clone()) {
-                    match client.get_album(&id).await {
-                        Ok((_, songs)) => self.cache_songs(songs, true).await,
-                        Err(e) => self.state.write().await.notify_error(format!("Cannot load album: {}", e)),
-                    }
-                }
+                else if let Some(id) = album { self.download_album(id); }
                 return Ok(());
             }
             KeyCode::Char('/') => {
@@ -115,14 +109,7 @@ impl App {
                             _ => None,
                         });
                     if let Some(album_id) = album_id {
-                        drop(state);
-                        if let Some(ref client) = self.subsonic {
-                            if let Ok((_album, songs)) = client.get_album(&album_id).await {
-                                let mut state = self.state.write().await;
-                                state.artists.songs = songs;
-                                state.artists.selected_song = Some(0);
-                            }
-                        }
+                        self.preview_album(&mut state, album_id);
                         return Ok(());
                     }
                 } else {
@@ -158,14 +145,7 @@ impl App {
                             _ => None,
                         });
                     if let Some(album_id) = album_id {
-                        drop(state);
-                        if let Some(ref client) = self.subsonic {
-                            if let Ok((_album, songs)) = client.get_album(&album_id).await {
-                                let mut state = self.state.write().await;
-                                state.artists.songs = songs;
-                                state.artists.selected_song = Some(0);
-                            }
-                        }
+                        self.preview_album(&mut state, album_id);
                         return Ok(());
                     }
                 } else {
@@ -195,23 +175,7 @@ impl App {
                                     if was_expanded {
                                         state.artists.expanded.remove(&artist_id);
                                     } else if !state.artists.albums_cache.contains_key(&artist_id) {
-                                        drop(state);
-                                        if let Some(ref client) = self.subsonic {
-                                            match client.get_artist(&artist_id).await {
-                                                Ok((_artist, albums)) => {
-                                                    let mut state = self.state.write().await;
-                                                    let count = albums.len();
-                                                    state.artists.albums_cache.insert(artist_id.clone(), albums);
-                                                    state.artists.expanded.insert(artist_id);
-                                                    info!("Loaded {} albums for {}", count, artist_name);
-                                                }
-                                                Err(e) => {
-                                                    let mut state = self.state.write().await;
-                                                    state.notify_error(format!("Failed to load: {}", e));
-                                                }
-                                            }
-                                        }
-                                        return Ok(());
+                                        self.expand_artist(artist_id, artist_name);
                                     } else {
                                         state.artists.expanded.insert(artist_id);
                                     }
@@ -220,34 +184,7 @@ impl App {
                                     let album_id = album.id.clone();
                                     let album_name = album.name.clone();
                                     drop(state);
-
-                                    if let Some(ref client) = self.subsonic {
-                                        match client.get_album(&album_id).await {
-                                            Ok((_album, songs)) => {
-                                                if songs.is_empty() {
-                                                    let mut state = self.state.write().await;
-                                                    state.notify_error("Album has no songs");
-                                                    return Ok(());
-                                                }
-
-                                                let mut state = self.state.write().await;
-                                                let count = songs.len();
-                                                state.queue.clear();
-                                                state.queue.extend(songs.clone());
-                                                state.artists.songs = songs;
-                                                state.artists.selected_song = Some(0);
-                                                state.artists.focus = 1;
-                                                state.notify(format!("Playing album: {} ({} songs)", album_name, count));
-                                                drop(state);
-
-                                                return self.play_queue_position(0).await;
-                                            }
-                                            Err(e) => {
-                                                let mut state = self.state.write().await;
-                                                state.notify_error(format!("Failed to load album: {}", e));
-                                            }
-                                        }
-                                    }
+                                    self.play_album(album_id, album_name).await;
                                     return Ok(());
                                 }
                             }
@@ -292,33 +229,8 @@ impl App {
                     if let Some(TreeItem::Artist { artist, .. }) = selected_item {
                         let artist_id = artist.id.clone();
                         let artist_name = artist.name.clone();
-                        drop(state);
-
-                        if let Some(ref client) = self.subsonic {
-                            match client.get_artist(&artist_id).await {
-                                Ok((_artist, albums)) => {
-                                    let mut songs = Vec::new();
-                                    for album in albums {
-                                        if let Ok((_album, mut album_songs)) = client.get_album(&album.id).await {
-                                            songs.append(&mut album_songs);
-                                        }
-                                    }
-
-                                    let mut state = self.state.write().await;
-                                    if songs.is_empty() {
-                                        state.notify_error(format!("No songs found for {}", artist_name));
-                                    } else {
-                                        let count = songs.len();
-                                        state.queue.extend(songs);
-                                        state.notify(format!("Added {} songs from {}", count, artist_name));
-                                    }
-                                }
-                                Err(e) => {
-                                    let mut state = self.state.write().await;
-                                    state.notify_error(format!("Failed to load artist: {}", e));
-                                }
-                            }
-                        }
+                        state.notify(format!("Loading songs from {}...", artist_name));
+                        self.enqueue_artist(artist_id, artist_name);
                         return Ok(());
                     }
 
@@ -331,7 +243,7 @@ impl App {
                 }
             }
             KeyCode::Char('n') => {
-                let insert_pos = state.queue_position.map(|p| p + 1).unwrap_or(0);
+                let insert_pos = state.next_insert_position();
                 if state.artists.focus == 1 {
                     if let Some(idx) = state.artists.selected_song {
                         if let Some(song) = state.artists.songs.get(idx).cloned() {

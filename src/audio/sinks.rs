@@ -1,8 +1,11 @@
 //! Audio sink enumeration and routing via PulseAudio/PipeWire (pactl) on Linux.
 //! On Windows, enumerates via PowerShell (future).
 
+#[cfg(target_os = "linux")]
 use std::process::Command;
-use tracing::{debug, warn};
+use tracing::debug;
+#[cfg(target_os = "linux")]
+use tracing::warn;
 
 /// Represents a system audio output sink
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,72 +44,106 @@ pub fn list_sinks() -> Vec<AudioSink> {
     }
 }
 
-/// Get the PulseAudio sink-input index for the current process (by PID).
-/// Used to move the stream to a different sink via `pactl move-sink-input`.
-pub fn get_own_sink_input_index() -> Option<u32> {
-    let own_pid = std::process::id();
-    let output = Command::new("pactl")
-        .args(["list", "sink-inputs"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+/// `pactl` with untranslated output: its labels are localized otherwise
+#[cfg(target_os = "linux")]
+fn pactl() -> Command {
+    let mut command = Command::new("pactl");
+    command.env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+    command
+}
 
-    let mut current_index: Option<u32> = None;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
-            current_index = rest.trim().parse().ok();
+#[cfg(target_os = "linux")]
+fn pactl_output(args: &[&str]) -> Result<String, String> {
+    let output = pactl().args(args).output().map_err(|e| format!("pactl not available: {}", e))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+/// Choose the sink for the streams this process opens from now on (None = system default).
+/// Other applications are not affected.
+#[cfg(target_os = "linux")]
+pub fn set_stream_target(sink: Option<&str>) {
+    // ALSA reaches the sound server through the PulseAudio or the PipeWire plugin
+    for variable in ["PULSE_SINK", "PIPEWIRE_NODE"] {
+        match sink {
+            Some(sink) => std::env::set_var(variable, sink),
+            None => std::env::remove_var(variable),
         }
-        // Match both "application.process.id" and localized variants
-        if trimmed.contains("application.process.id") {
-            if let Some(val) = extract_quoted_value(trimmed) {
-                if val.parse::<u32>().ok() == Some(own_pid) {
-                    return current_index;
-                }
+    }
+}
+
+/// Check that this process's streams play on `sink`, moving them there if they do not.
+#[cfg(target_os = "linux")]
+pub fn route_own_streams(sink: &str) -> Result<(), String> {
+    let program = std::env::current_exe().ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "alquife".to_string());
+
+    // The stream shows up shortly after it is opened
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let sinks = pactl_output(&["list", "short", "sinks"])?;
+        let target = sinks.lines()
+            .find_map(|line| {
+                let mut fields = line.split('\t');
+                let index = fields.next()?;
+                (fields.next()? == sink).then(|| index.to_string())
+            })
+            .ok_or("the device is not connected")?;
+
+        let inputs = pactl_output(&["list", "sink-inputs"])?;
+        let own = parse_own_sink_inputs(&inputs, std::process::id(), &program);
+        if own.is_empty() { continue; }
+        for (index, current) in own {
+            if current != target {
+                pactl_output(&["move-sink-input", &index, sink])?;
+                debug!("Moved sink-input {} to sink '{}'", index, sink);
             }
         }
+        return Ok(());
     }
-    None
+    Ok(())
 }
 
-/// Route the audio stream identified by `sink_input_index` to `sink_name`.
-pub fn move_sink_input(sink_input_index: u32, sink_name: &str) -> Result<(), String> {
-    let output = Command::new("pactl")
-        .args(["move-sink-input", &sink_input_index.to_string(), sink_name])
-        .output()
-        .map_err(|e| format!("pactl not available: {}", e))?;
-
-    if output.status.success() {
-        debug!("Moved sink-input {} to sink '{}'", sink_input_index, sink_name);
-        Ok(())
-    } else {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(format!("pactl move-sink-input failed: {}", err))
+/// (stream index, sink index) of the streams that belong to this process
+#[cfg(target_os = "linux")]
+fn parse_own_sink_inputs(text: &str, pid: u32, program: &str) -> Vec<(String, String)> {
+    let mut own = Vec::new();
+    for block in text.split("Sink Input #").skip(1) {
+        let mut lines = block.lines().map(str::trim);
+        let Some(index) = lines.next() else { continue };
+        let mut sink = None;
+        let mut process = None;
+        let mut node = None;
+        for line in lines {
+            if let Some(value) = line.strip_prefix("Sink:") {
+                sink = Some(value.trim());
+            } else if line.starts_with("application.process.id =") {
+                process = extract_quoted_value(line);
+            } else if line.starts_with("node.name =") {
+                node = extract_quoted_value(line);
+            }
+        }
+        // PipeWire's ALSA plugin does not publish the process id, only the program name
+        let is_own = match process {
+            Some(process) => process.parse() == Ok(pid),
+            None => node.and_then(|n| n.strip_prefix("alsa_playback.")) == Some(program),
+        };
+        if let (true, Some(sink)) = (is_own, sink) {
+            own.push((index.to_string(), sink.to_string()));
+        }
     }
-}
-
-/// Set the default PulseAudio/PipeWire sink.
-/// Alquife's new streams will start on this sink after calling this.
-pub fn set_default_sink(sink_name: &str) -> Result<(), String> {
-    let output = Command::new("pactl")
-        .args(["set-default-sink", sink_name])
-        .output()
-        .map_err(|e| format!("pactl not available: {}", e))?;
-
-    if output.status.success() {
-        debug!("Default sink set to '{}'", sink_name);
-        Ok(())
-    } else {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(format!("pactl set-default-sink failed: {}", err))
-    }
+    own
 }
 
 // ─── Linux implementation ────────────────────────────────────────────────────
 
 #[cfg(target_os = "linux")]
 fn list_sinks_linux() -> Vec<AudioSink> {
-    let output = match Command::new("pactl").args(["list", "sinks"]).output() {
+    let output = match pactl().args(["list", "sinks"]).output() {
         Ok(o) => o,
         Err(e) => {
             warn!("Failed to run pactl: {}", e);
@@ -177,6 +214,7 @@ fn strip_field<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a str> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn extract_quoted_value(line: &str) -> Option<&str> {
     // Handles: key = "value"
     let start = line.find('"')? + 1;
@@ -236,5 +274,32 @@ Sink #1946
         assert_eq!(sinks[1].description, "Echo Dot-6Q2");
         assert!(sinks[1].is_bluetooth);
         assert_eq!(sinks[1].state, "SUSPENDED");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_own_streams_by_process_or_program() {
+        let sample = r#"
+Sink Input #215
+	Driver: PipeWire
+	Sink: 120
+	Properties:
+		application.name = "PipeWire ALSA [alquife]"
+		node.name = "alsa_playback.alquife"
+Sink Input #216
+	Sink: 7
+	Properties:
+		application.process.id = "42"
+Sink Input #217
+	Sink: 8
+	Properties:
+		application.process.id = "43"
+Sink Input #218
+	Sink: 9
+	Properties:
+		node.name = "alsa_playback.aplay"
+"#;
+        let own = parse_own_sink_inputs(sample, 42, "alquife");
+        assert_eq!(own, [("215".into(), "120".into()), ("216".into(), "7".into())]);
     }
 }

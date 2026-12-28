@@ -98,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
     info!("Alquife starting...");
 
     // Load configuration
+    let mut startup_error = None;
     let config = match args.config {
         Some(path) => {
             info!("Loading config from {}", path.display());
@@ -105,21 +106,11 @@ async fn main() -> anyhow::Result<()> {
         }
         None => {
             info!("Loading default config");
-            Config::load_default().unwrap_or_else(|e| {
-                info!("No config found ({}), using defaults", e);
-                Config::new()
-            })
+            let (config, message) = Config::load_default_or_backup();
+            startup_error = message;
+            config
         }
     };
-
-    // Check for updates (async, non-blocking - won't delay app startup)
-    let version = env!("CARGO_PKG_VERSION").to_string();
-    let auto_update_enabled = config.auto_update_enabled;
-    tokio::spawn(async move {
-        if let Err(e) = updater::check_for_update(&version, auto_update_enabled).await {
-            warn!("Update check failed: {}", e);
-        }
-    });
 
     info!(
         "Server: {}",
@@ -131,7 +122,20 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Run the application
+    let check_updates = config.auto_update_enabled;
     let mut app = App::new(config);
+    app.set_startup_error(startup_error);
+
+    // Check for updates in the background, without delaying the start
+    if check_updates {
+        let state = app.shared_state();
+        tokio::spawn(async move {
+            if let Err(e) = updater::check_for_update(env!("CARGO_PKG_VERSION"), state).await {
+                warn!("Update check failed: {}", e);
+            }
+        });
+    }
+
     if let Err(e) = app.run().await {
         tracing::error!("Application error: {}", e);
         return Err(e.into());
