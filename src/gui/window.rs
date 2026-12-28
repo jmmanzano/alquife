@@ -1,0 +1,205 @@
+//! Size of the window: always the exact size of the panels, when the system allows it.
+//!
+//! On Wayland winit ignores the size requests of a window that the system marks as tiled, and
+//! COSMIC marks all of them. There the playlist takes up the change or, if it can't, the
+//! window is opened again with the right size.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, vec2, Vec2, ViewportCommand};
+
+use super::layout::{PANEL_HEIGHT, PANEL_WIDTH};
+
+pub const DEFAULT_PLAYLIST_HEIGHT: u32 = PANEL_HEIGHT + 58;
+pub const MAX_PLAYLIST_HEIGHT: u32 = PANEL_HEIGHT + 580;
+
+pub fn valid_playlist_height(height: u32) -> u32 {
+    if height == 0 { DEFAULT_PLAYLIST_HEIGHT } else { height.clamp(PANEL_HEIGHT, MAX_PLAYLIST_HEIGHT) }
+}
+
+/// Size, in points, of a window with these panels
+pub fn window_size(equalizer: bool, playlist: Option<u32>, unit: f32) -> Vec2 {
+    vec2(PANEL_WIDTH as f32, (top_height(equalizer) + playlist.unwrap_or(0)) as f32) * unit
+}
+
+fn top_height(equalizer: bool) -> u32 {
+    if equalizer { 2 * PANEL_HEIGHT } else { PANEL_HEIGHT }
+}
+
+/// A playlist that leaves some room for the panels of the desktop
+fn highest_playlist(monitor_height: Option<f32>, equalizer: bool, unit: f32) -> u32 {
+    let Some(monitor) = monitor_height else { return MAX_PLAYLIST_HEIGHT };
+    let rest = (monitor * 0.92 / unit) as u32;
+    rest.saturating_sub(top_height(equalizer)).clamp(PANEL_HEIGHT, MAX_PLAYLIST_HEIGHT)
+}
+
+/// What to do when the window does not have the size of the panels
+#[derive(Debug, PartialEq)]
+enum Mismatch {
+    /// The playlist takes up the difference
+    Playlist(u32),
+    Reopen,
+    /// Draw the panels as big as they fit
+    Shrink(f32),
+}
+
+fn mismatch(current: Vec2, equalizer: bool, playlist: Option<u32>, unit: f32, screen: f32, may_reopen: bool) -> Mismatch {
+    if playlist.is_some() && (current.x - PANEL_WIDTH as f32 * unit).abs() <= 1.0 {
+        let rest = (current.y / unit).round() - top_height(equalizer) as f32;
+        if (PANEL_HEIGHT as f32..=MAX_PLAYLIST_HEIGHT as f32).contains(&rest) { return Mismatch::Playlist(rest as u32); }
+    }
+    if may_reopen { return Mismatch::Reopen; }
+    Mismatch::Shrink(fitting_unit(current, equalizer, playlist, screen))
+}
+
+/// Biggest skin pixel with which the panels fit in the window
+fn fitting_unit(current: Vec2, equalizer: bool, playlist: Option<u32>, screen: f32) -> f32 {
+    let needed = window_size(equalizer, playlist, 1.0);
+    let fitting = (current.x / needed.x).min(current.y / needed.y);
+    (fitting * screen).floor().max(1.0) / screen
+}
+
+pub struct WindowSize {
+    /// Points per skin pixel, always a whole number of screen pixels
+    pub unit: f32,
+    monitor_height: Option<f32>,
+    first_frame: Option<Instant>,
+    /// Last size and limits asked for
+    wanted: Vec2,
+    limits: [Vec2; 2],
+    asked: Option<Instant>,
+    /// The system does not let the program choose the size
+    refused: bool,
+    /// Once for each change made by the user, so that it never opens and closes forever
+    pub may_reopen: bool,
+    pub reopen: bool,
+}
+
+impl WindowSize {
+    pub fn new(unit: f32) -> Self {
+        Self {
+            unit, monitor_height: None, first_frame: None, wanted: Vec2::ZERO, limits: [Vec2::ZERO; 2],
+            asked: None, refused: false, may_reopen: true, reopen: false,
+        }
+    }
+
+    /// A new window has been opened with the wanted size
+    pub fn opened(&mut self) {
+        self.first_frame = None;
+        self.limits = [Vec2::ZERO; 2];
+        self.asked = None;
+        self.reopen = false;
+    }
+
+    pub fn automatic_scale(&self) -> u8 {
+        // 1x is tiny on current screens; 2x fits in all of them and 3x only in very big ones
+        if self.monitor_height.is_some_and(|height| height >= 2000.0) { 3 } else { 2 }
+    }
+
+    /// Adjust the window to the panels, or the panels to the window. Returns the size to draw
+    /// each skin pixel; the height of the playlist may change.
+    pub fn update(&mut self, ctx: &egui::Context, scale: u8, equalizer: bool, mut playlist: Option<&mut u32>) -> f32 {
+        let (screen, monitor) = ctx.input(|i| (i.pixels_per_point(), i.viewport().monitor_size));
+        let current = ctx.content_rect().size();
+        // The scale of the screen is only right a moment after the window is visible: meanwhile
+        // the size used the last time is good
+        let waiting = self.first_frame.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(400);
+        if waiting {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return fitting_unit(current, equalizer, playlist.as_deref().copied(), screen);
+        }
+        if let Some(size) = monitor.filter(|size| size.y > 0.0) { self.monitor_height = Some(size.y); }
+        let scale = if scale == 0 { self.automatic_scale() } else { scale };
+        self.unit = (scale as f32 * screen).round().max(1.0) / screen;
+        let unit = self.unit;
+
+        let highest = highest_playlist(self.monitor_height, equalizer, unit);
+        if let Some(playlist) = &mut playlist { **playlist = (**playlist).min(highest); }
+        let wanted = window_size(equalizer, playlist.as_deref().copied(), unit);
+        let limits = match playlist {
+            Some(_) => [PANEL_HEIGHT, highest].map(|height| window_size(equalizer, Some(height), unit)),
+            None => [wanted; 2],
+        };
+        let changed = wanted != self.wanted;
+        let matches = (current - wanted).abs().max_elem() <= 1.0;
+        if limits != self.limits {
+            self.limits = limits;
+            ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(limits[1]));
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(limits[0]));
+        }
+        if changed {
+            self.wanted = wanted;
+            if !matches {
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(wanted));
+                self.asked = Some(Instant::now());
+            }
+        }
+        if matches {
+            if self.asked.take().is_some() { self.refused = false; }
+            return unit;
+        }
+        let needed = playlist.as_deref().copied();
+        if let Some(asked) = self.asked {
+            if !self.refused && asked.elapsed() < Duration::from_millis(300) {
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return fitting_unit(current, equalizer, needed, screen);
+            }
+            self.refused = true;
+            self.asked = None;
+        }
+
+        match mismatch(current, equalizer, needed, unit, screen, self.may_reopen) {
+            Mismatch::Playlist(height) => {
+                if let Some(playlist) = playlist { *playlist = height; }
+                self.wanted = window_size(equalizer, Some(height), unit);
+                unit
+            }
+            Mismatch::Reopen => {
+                self.may_reopen = false;
+                self.reopen = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                fitting_unit(current, equalizer, needed, screen)
+            }
+            Mismatch::Shrink(unit) => unit,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_playlist_takes_up_the_height_that_is_left() {
+        let full = window_size(true, Some(174), 3.2);
+        // The equalizer is closed and the window stays the same
+        assert_eq!(mismatch(full, false, Some(174), 3.2, 1.25, true), Mismatch::Playlist(174 + PANEL_HEIGHT));
+        // The system rounds the size to whole points
+        assert_eq!(mismatch(full.round(), true, Some(200), 3.2, 1.25, true), Mismatch::Playlist(174));
+    }
+
+    #[test]
+    fn a_window_of_the_wrong_size_is_opened_again_only_once() {
+        let small = window_size(true, None, 2.0);
+        assert_eq!(mismatch(small, true, Some(174), 2.0, 1.0, true), Mismatch::Reopen);
+        assert_eq!(mismatch(small, true, None, 3.0, 1.0, true), Mismatch::Reopen);
+        assert_eq!(mismatch(small, true, None, 3.0, 1.0, false), Mismatch::Shrink(2.0));
+        // Never smaller than a screen pixel
+        assert_eq!(mismatch(vec2(10.0, 10.0), true, None, 3.0, 1.0, false), Mismatch::Shrink(1.0));
+    }
+
+    #[test]
+    fn the_playlist_does_not_leave_the_screen() {
+        assert_eq!(highest_playlist(None, true, 2.0), MAX_PLAYLIST_HEIGHT);
+        assert_eq!(highest_playlist(Some(768.0), true, 2.0), 121);
+        assert_eq!(highest_playlist(Some(300.0), true, 2.0), PANEL_HEIGHT);
+    }
+
+    #[test]
+    fn playlist_height_is_always_valid() {
+        assert_eq!(valid_playlist_height(0), DEFAULT_PLAYLIST_HEIGHT);
+        assert_eq!(valid_playlist_height(50), PANEL_HEIGHT);
+        assert_eq!(valid_playlist_height(150), 150);
+        assert_eq!(valid_playlist_height(u32::MAX), MAX_PLAYLIST_HEIGHT);
+    }
+}

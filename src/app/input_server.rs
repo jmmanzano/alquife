@@ -79,53 +79,8 @@ impl App {
                         return Ok(());
                     }
                     4 => {
-                        // Save config and reconnect
-                        info!(
-                            "Saving config: url='{}', user='{}'",
-                            state.server_state.base_url, state.server_state.username
-                        );
-                        state.config.base_url = state.server_state.base_url.clone();
-                        state.config.username = state.server_state.username.clone();
-                        state.config.password = state.server_state.password.clone();
-
-                        let url = state.config.base_url.clone();
-                        let user = state.config.username.clone();
-                        let pass = state.config.password.clone();
-
-                        match state.config.save() {
-                            Ok(_) => {
-                                info!("Config saved successfully");
-                                state.server_state.status =
-                                    Some(SAVED_CONNECTING.to_string());
-                            }
-                            Err(e) => {
-                                info!("Config save failed: {}", e);
-                                state.server_state.status = Some(format!("Save failed: {}", e));
-                                return Ok(());
-                            }
-                        }
                         drop(state);
-
-                        // Create new client and load data
-                        match SubsonicClient::new(&url, &user, &pass) {
-                            Ok(client) => {
-                                if let Some(task) = self.cover_task.take() {
-                                    task.abort();
-                                }
-                                self.cover_key = None;
-                                self.cover_protocol = None;
-                                if let Some(task) = self.connection_task.take() { task.abort(); }
-                                // The main loop connects, loads the library and reports the result
-                                self.state.write().await.connected = false;
-                                self.last_connection_check = None;
-                                self.subsonic = Some(client);
-                            }
-                            Err(e) => {
-                                let mut state = self.state.write().await;
-                                state.server_state.status =
-                                    Some(format!("Saved but connection failed: {}", e));
-                            }
-                        }
+                        self.save_server().await;
                         return Ok(());
                     }
                     _ => {} // Ignore Enter on text fields (handles paste with newlines)
@@ -135,5 +90,56 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Save the server page fields and reconnect
+    pub(super) async fn save_server(&mut self) {
+        let mut state = self.state.write().await;
+        info!(
+            "Saving config: url='{}', user='{}'",
+            state.server_state.base_url, state.server_state.username
+        );
+        state.config.base_url = state.server_state.base_url.clone();
+        state.config.username = state.server_state.username.clone();
+        state.config.password = state.server_state.password.clone();
+
+        let url = state.config.base_url.clone();
+        let user = state.config.username.clone();
+        let pass = state.config.password.clone();
+
+        match state.config.save() {
+            Ok(_) => {
+                info!("Config saved successfully");
+                state.server_state.status =
+                    Some(SAVED_CONNECTING.to_string());
+            }
+            Err(e) => {
+                info!("Config save failed: {}", e);
+                state.server_state.status = Some(format!("Save failed: {}", e));
+                return;
+            }
+        }
+        drop(state);
+
+        // Create new client and load data
+        match SubsonicClient::new(&url, &user, &pass) {
+            Ok(client) => {
+                if let Some(task) = self.cover_task.take() {
+                    task.abort();
+                }
+                self.cover_key = None;
+                self.cover_protocol = None;
+                if let Some(task) = self.connection_task.take() { task.abort(); }
+                // The main loop connects, loads the library and reports the result
+                self.state.write().await.connected = false;
+                self.last_connection_check = None;
+                self.subsonic = Some(client);
+            }
+            Err(e) => {
+                let mut state = self.state.write().await;
+                state.server_state.status =
+                    Some(format!("Saved but connection failed: {}", e));
+            }
+        }
     }
 }

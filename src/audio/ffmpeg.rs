@@ -11,6 +11,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, StreamConfig};
 use tracing::{debug, info, warn};
 
+use crate::audio::tap::SampleTap;
 use crate::error::AudioError;
 
 /// Shared state between ffmpeg decoder and audio stream
@@ -123,6 +124,18 @@ struct PendingLoad {
     position: f64,
 }
 
+/// Lower the opposite side of stereo audio
+fn apply_balance(samples: &mut [f32], channels: u16, balance: f32) {
+    if channels != 2 || balance == 0.0 {
+        return;
+    }
+    let (left, right) = ((1.0 - balance).min(1.0), (1.0 + balance).min(1.0));
+    for frame in samples.chunks_exact_mut(2) {
+        frame[0] *= left;
+        frame[1] *= right;
+    }
+}
+
 /// How long the buffer must stay empty before a track counts as finished, so that
 /// the samples already handed to the sound card are heard.
 const DRAIN_TIME: Duration = Duration::from_millis(150);
@@ -137,6 +150,10 @@ pub struct FfmpegController {
     stream_start: f64,
     /// Output gain (f32 bits), read by the audio callback
     volume: Arc<AtomicU32>,
+    /// Left/right balance (f32 bits), from -1.0 to 1.0
+    balance: Arc<AtomicU32>,
+    /// Latest samples played, for the spectrum analyzer
+    tap: Arc<SampleTap>,
     /// Problem found while routing the stream, waiting to be shown
     route_error: Arc<Mutex<Option<String>>>,
     paused: Arc<AtomicBool>,
@@ -165,6 +182,8 @@ impl FfmpegController {
             idle_since: None,
             stream_start: 0.0,
             volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            balance: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            tap: Arc::default(),
             route_error: Arc::default(),
             paused: Arc::new(AtomicBool::new(false)),
             started: false,
@@ -463,6 +482,9 @@ impl FfmpegController {
         let audio_state = Arc::clone(&self.audio_state);
         let paused = Arc::clone(&self.paused);
         let volume = Arc::clone(&self.volume);
+        let balance = Arc::clone(&self.balance);
+        let tap = Arc::clone(&self.tap);
+        tap.reset(sample_rate);
 
         let stream = device
             .build_output_stream(
@@ -477,10 +499,13 @@ impl FfmpegController {
 
                     let mut state = audio_state.lock().unwrap();
                     let read = state.pop_samples(output);
+                    tap.push(&output[..read], channels as usize);
                     let gain = f32::from_bits(volume.load(Ordering::Relaxed));
                     if gain != 1.0 {
                         output[..read].iter_mut().for_each(|sample| *sample *= gain);
                     }
+
+                    apply_balance(&mut output[..read], channels, f32::from_bits(balance.load(Ordering::Relaxed)));
 
                     for i in read..output.len() {
                         output[i] = 0.0;
@@ -741,6 +766,17 @@ impl FfmpegController {
         self.audio_state.lock().unwrap().produced > 0
     }
 
+    /// Set the left/right balance (-1.0 to 1.0)
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn set_balance(&mut self, balance: f32) {
+        self.balance.store(balance.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn sample_tap(&self) -> Arc<SampleTap> {
+        Arc::clone(&self.tap)
+    }
+
     /// Set the output volume (0-100)
     pub fn set_volume(&mut self, volume: i32) -> Result<(), AudioError> {
         let gain = volume.clamp(0, 100) as f32 / 100.0;
@@ -866,6 +902,15 @@ impl Drop for ChildReaper<'_> {
 #[cfg(test)]
 mod local_file_tests {
     use super::*;
+
+    #[test]
+    fn balance_only_lowers_the_opposite_side() {
+        let mut samples = [1.0, 1.0, 1.0, 1.0];
+        apply_balance(&mut samples, 2, -0.25);
+        assert_eq!(samples, [1.0, 0.75, 1.0, 0.75]);
+        apply_balance(&mut samples, 1, 1.0);
+        assert_eq!(samples, [1.0, 0.75, 1.0, 0.75]);
+    }
 
     #[test]
     fn local_file_does_not_use_http_reconnect_options() {

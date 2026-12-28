@@ -55,6 +55,28 @@ pub struct Config {
     pub cache_size_gb: u8,
     #[serde(rename = "RadioBrowserEnabled", default)]
     pub radio_browser_enabled: bool,
+    /// Gain in dB applied before the equalizer bands
+    #[serde(rename = "EqualizerPreamp", default = "Config::default_equalizer_preamp")]
+    pub equalizer_preamp: f32,
+    /// Start the queue again when it ends
+    #[serde(rename = "RepeatQueue", default)]
+    pub repeat_queue: bool,
+    /// Graphical interface: file name of the skin, inside the skins folder
+    #[serde(rename = "GuiSkin", default)]
+    pub gui_skin: String,
+    /// Graphical interface: size of each skin pixel (0 = choose it from the screen)
+    #[serde(rename = "GuiScale", default)]
+    pub gui_scale: u8,
+    /// Graphical interface: size of each skin pixel the last time, to open the window with it
+    #[serde(rename = "GuiUnit", default)]
+    pub gui_unit: f32,
+    #[serde(rename = "GuiShowEqualizer", default = "Config::default_true")]
+    pub gui_show_equalizer: bool,
+    #[serde(rename = "GuiShowPlaylist", default = "Config::default_true")]
+    pub gui_show_playlist: bool,
+    /// Graphical interface: height of the playlist, in skin pixels
+    #[serde(rename = "GuiPlaylistHeight", default)]
+    pub gui_playlist_height: u32,
     /// File this config was loaded from, where changes are saved (None = default location)
     #[serde(skip)]
     pub path: Option<PathBuf>,
@@ -76,6 +98,8 @@ impl Default for Config {
             equalizer_enabled: false, equalizer_preset: String::new(),
             notifications_enabled: false, audio_output_device: None,
             auto_update_enabled: false, show_cover_art: true, cache_size_gb: 1, radio_browser_enabled: false, path: None,
+            equalizer_preamp: equalizer::EQ_PREAMP_DB, repeat_queue: false, gui_skin: String::new(), gui_scale: 0, gui_unit: 0.0,
+            gui_show_equalizer: true, gui_show_playlist: true, gui_playlist_height: 0,
         }
     }
 }
@@ -84,6 +108,10 @@ impl Config {
     fn default_equalizer_preset() -> String {
         "Flat".to_string()
     }
+
+    fn default_true() -> bool { true }
+
+    fn default_equalizer_preamp() -> f32 { equalizer::EQ_PREAMP_DB }
 
     fn default_auto_update() -> bool {
         true

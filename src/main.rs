@@ -12,6 +12,8 @@ mod audio;
 mod cache;
 mod config;
 mod error;
+#[cfg(feature = "gui")]
+mod gui;
 mod mpris;
 mod subsonic;
 mod ui;
@@ -33,12 +35,41 @@ use crate::config::Config;
 #[command(author, version, about, long_about = None)]
 struct Args {
     /// Path to config file
-    #[arg(short, long, value_name = "FILE")]
+    #[arg(short, long, value_name = "FILE", global = true)]
     config: Option<PathBuf>,
 
     /// Enable verbose/debug logging
-    #[arg(short, long)]
+    #[arg(short, long, global = true)]
     verbose: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum Command {
+    /// Open the graphical interface, with the look of Winamp
+    #[cfg(feature = "gui")]
+    Gui {
+        /// Skin file (.wsz) to use this time
+        #[arg(long, value_name = "FILE")]
+        skin: Option<PathBuf>,
+    },
+}
+
+/// Only one copy may be open: they would overwrite each other's queue.
+/// The lock ends with the process.
+fn lock_session() -> Result<Option<File>, String> {
+    let Some(path) = config::paths::lock_file() else { return Ok(None) };
+    if let Some(folder) = path.parent() {
+        let _ = fs::create_dir_all(folder);
+    }
+    // Without a lock file alquife still works
+    let Ok(file) = File::create(&path) else { return Ok(None) };
+    match file.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => Err("Alquife is already open. Close it before opening another one.".into()),
+        _ => Ok(Some(file)),
+    }
 }
 
 /// Initialize file-based logging
@@ -88,9 +119,10 @@ fn init_logging(verbose: bool) -> Option<tracing_appender::non_blocking::WorkerG
     Some(guard)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    // Before opening the log, which belongs to the copy that is running
+    let _lock = lock_session().map_err(anyhow::Error::msg)?;
 
     // Initialize file-based logging (keep guard alive for duration of program)
     let _log_guard = init_logging(args.verbose);
@@ -121,6 +153,10 @@ async fn main() -> anyhow::Result<()> {
         }
     );
 
+    // The window needs the main thread, so the runtime is not started by an attribute
+    let runtime = tokio::runtime::Runtime::new()?;
+    let _entered = runtime.enter();
+
     // Run the application
     let check_updates = config.auto_update_enabled;
     let mut app = App::new(config);
@@ -136,9 +172,21 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    if let Err(e) = app.run().await {
+    let result = match args.command {
+        #[cfg(feature = "gui")]
+        Some(Command::Gui { skin }) => gui::run(app, &runtime, skin),
+        None => {
+            let result = runtime.block_on(app.run()).map_err(Into::into);
+            drop(app);
+            result
+        }
+    };
+    // Background requests must not delay the exit
+    drop(_entered);
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    if let Err(e) = result {
         tracing::error!("Application error: {}", e);
-        return Err(e.into());
+        return Err(e);
     }
 
     info!("Alquife exiting...");

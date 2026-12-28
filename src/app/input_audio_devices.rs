@@ -116,7 +116,7 @@ impl App {
     }
 
     /// Apply an audio sink change: update config and route the active stream.
-    async fn apply_audio_sink(&mut self, sink_name: Option<String>) {
+    pub(super) async fn apply_audio_sink(&mut self, sink_name: Option<String>) {
         let label = sink_name.as_deref().unwrap_or("System default").to_string();
 
         // Save to config
