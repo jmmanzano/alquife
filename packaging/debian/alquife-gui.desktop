@@ -1,13 +1,13 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Alquife (Winamp skin)
+Name=Alquife
 GenericName=Subsonic Music Client
-Comment=Subsonic music client with the look of Winamp
-Comment[es]=Cliente de música Subsonic con el aspecto de Winamp
+Comment=Subsonic music client compatible with classic Winamp skins
+Comment[es]=Cliente de música Subsonic compatible con las skins clásicas de Winamp
 Exec=alquife gui
 Icon=alquife
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-Keywords=music;subsonic;audio;winamp;
+Keywords=music;subsonic;audio;skins;
 StartupWMClass=alquife-gui

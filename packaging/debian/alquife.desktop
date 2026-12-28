@@ -1,7 +1,7 @@
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Alquife
+Name=Alquife (terminal)
 GenericName=Subsonic Music Client
 Comment=Terminal-based Subsonic music client
 Exec=alquife

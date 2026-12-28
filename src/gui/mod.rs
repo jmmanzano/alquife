@@ -1,10 +1,13 @@
-//! Graphical interface that looks like Winamp 2 and uses its skins.
+//! Graphical interface, compatible with the skins of Winamp 2.
 
+mod controls;
 mod layout;
 mod library;
+mod own_skin;
 mod player;
 mod skin;
 mod spectrum;
+mod sprites;
 mod store;
 mod window;
 
@@ -28,7 +31,7 @@ pub fn run(app: App, runtime: &tokio::runtime::Runtime, skin: Option<PathBuf>) -
     let context = Arc::new(Mutex::new(None::<egui::Context>));
     let engine_context = context.clone();
     let handle = runtime.handle().clone();
-    let player = Rc::new(RefCell::new(player::Player::new(state, actions, tap, handle.clone(), skin)));
+    let player = Rc::new(RefCell::new(player::Player::new(state, actions, tap, skin)));
     let engine = std::thread::Builder::new().name("engine".into()).spawn(move || {
         handle.block_on(app.run_engine(received, move || {
             if let Some(context) = engine_context.lock().ok().and_then(|context| context.clone()) { context.request_repaint(); }

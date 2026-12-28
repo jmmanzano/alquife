@@ -1,26 +1,31 @@
-//! The Winamp window: player, equalizer and playlist, drawn with the skin.
+//! The main window: player, equalizer and playlist, drawn with the skin. This file has the
+//! classic panels and what is common to both looks; `modern` has the look of the library.
 
-use std::collections::{BTreeSet, HashMap};
+mod modern;
+
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, pos2, vec2, Color32, Id, Key, Pos2, Rect, Sense, Ui, ViewportCommand};
+use eframe::egui::{self, pos2, vec2, Color32, Id, Key, Rect, Sense, Ui, ViewportCommand};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
 use super::layout::{self, Blit, EqualizerPanel, MainPanel, Playing, EQ_SLIDER_X, PANEL_HEIGHT, PANEL_WIDTH};
+use super::controls::{self, Look, ROW_HEIGHT};
 use super::library::Library;
 use super::skin::{Sheet, Skin};
 use super::spectrum::{Spectrum, LEVELS};
+use super::sprites::{Canvas, Sprites};
+use super::own_skin;
 use super::store::{self, Store, BASE_SKIN};
 use super::window::{valid_playlist_height, window_size, WindowSize};
 use crate::app::{format_duration, AppState, ConfigChange, PlaybackState, SharedState, UserAction};
 use crate::audio::tap::SampleTap;
 use crate::config::equalizer::EQ_BANDS_HZ;
 
-const ROW_HEIGHT: u32 = 13;
-/// The playlist grows by whole border tiles
 /// Range of the equalizer sliders, in dB
 const EQ_RANGE: f32 = 20.0;
 /// Characters of the title that fit in the marquee
@@ -133,41 +138,19 @@ fn db_to_slider(db: f32) -> f32 {
     (db / EQ_RANGE + 1.0) / 2.0
 }
 
-/// Converts skin pixels to the screen, always to whole screen pixels
-#[derive(Clone, Copy)]
-struct Canvas {
-    origin: Pos2,
-    unit: f32,
-}
-
-impl Canvas {
-    fn rect(&self, x: u32, y: u32, width: u32, height: u32) -> Rect {
-        Rect::from_min_size(self.point(x, y), vec2(width as f32, height as f32) * self.unit)
-    }
-
-    fn point(&self, x: u32, y: u32) -> Pos2 {
-        self.origin + vec2(x as f32, y as f32) * self.unit
-    }
-
-    /// The same canvas, starting lower
-    fn below(&self, y: u32) -> Self {
-        Self { origin: self.point(0, y), ..*self }
-    }
-}
-
 pub struct Player {
     state: SharedState,
     actions: UnboundedSender<UserAction>,
     tap: Arc<SampleTap>,
-    runtime: tokio::runtime::Handle,
     view: View,
 
     store: Option<Store>,
-    base: Option<Skin>,
-    skin: Option<Skin>,
+    /// Lends the pieces that other skins lack
+    base: Skin,
+    skin: Rc<Skin>,
+    /// File name, empty for the skin of Alquife
     skin_name: String,
-    textures: HashMap<Sheet, egui::TextureHandle>,
-    download: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
+    sprites: Rc<Sprites>,
     problem: Option<String>,
 
     /// Size of a skin pixel, 0 to choose it from the screen
@@ -175,6 +158,12 @@ pub struct Player {
     show_equalizer: bool,
     show_playlist: bool,
     playlist_height: u32,
+    /// Winamp panels instead of the look of the library
+    classic: bool,
+    /// Size of the window with the look of the library, in skin pixels
+    size: (u32, u32),
+    /// Rows of the playlist that fit in the window
+    visible_rows: usize,
     /// When it changed, until it is saved
     height_changed: Option<Instant>,
     window: WindowSize,
@@ -184,6 +173,8 @@ pub struct Player {
     /// Where a selection with Shift starts
     anchor: usize,
     first_row: usize,
+    /// Part of a row left over from the mouse wheel
+    wheel_rest: f32,
     followed_position: Option<usize>,
     balance: f32,
     /// Position being dragged, sent when released
@@ -200,7 +191,6 @@ impl Player {
         state: SharedState,
         actions: UnboundedSender<UserAction>,
         tap: Arc<SampleTap>,
-        runtime: tokio::runtime::Handle,
         skin_file: Option<PathBuf>,
     ) -> Self {
         let config = state.blocking_read().config.clone();
@@ -209,22 +199,25 @@ impl Player {
         let mut player = Self {
             view: View::default(),
             store,
-            base: None,
-            skin: None,
-            skin_name: if config.gui_skin.is_empty() { BASE_SKIN.into() } else { config.gui_skin.clone() },
-            textures: HashMap::new(),
-            download: None,
+            base: own_skin::skin(),
+            skin: Rc::new(own_skin::skin()),
+            skin_name: String::new(),
+            sprites: Rc::default(),
             problem: None,
             scale: config.gui_scale.min(4),
             show_equalizer: config.gui_show_equalizer,
             show_playlist: config.gui_show_playlist,
             playlist_height: valid_playlist_height(config.gui_playlist_height),
+            classic: config.gui_classic,
+            size: modern::valid_size(config.gui_width, config.gui_height),
+            visible_rows: 8,
             height_changed: None,
             window: WindowSize::new(unit),
             saved_unit: config.gui_unit,
             selection: BTreeSet::new(),
             anchor: 0,
             first_row: 0,
+            wheel_rest: 0.0,
             followed_position: None,
             balance: 0.0,
             seeking: None,
@@ -236,27 +229,31 @@ impl Player {
             state,
             actions,
             tap,
-            runtime,
         };
         player.load_base();
         match skin_file {
-            Some(path) => match store::read(&path, player.base.as_ref()) {
+            Some(path) => match store::read(&path, Some(&player.base)) {
                 Ok(skin) => player.show_skin(skin),
                 Err(e) => player.fail(e),
             },
-            None => player.load_skin(&player.skin_name.clone()),
+            None => player.load_skin(&config.gui_skin),
         }
         player
     }
 
     /// Size to open the window with
     pub fn initial_size(&self) -> egui::Vec2 {
+        if !self.shows_classic() {
+            let (width, height) = self.window.fitting(self.size, modern::SMALLEST);
+            return vec2(width as f32, height as f32) * self.window.unit;
+        }
         window_size(self.show_equalizer, self.show_playlist.then_some(self.playlist_height), self.window.unit)
     }
 
     /// A window has just been opened to draw the player
     pub fn attach(&mut self, ctx: &egui::Context) {
         self.window.opened();
+        self.library.reopened();
         self.load_textures(ctx);
     }
 
@@ -280,54 +277,52 @@ impl Player {
     }
 
     fn load_base(&mut self) {
-        let Some(store) = self.store.as_ref().filter(|store| store.has_base()) else { return };
-        match store.load_base() {
-            Ok(skin) => self.base = Some(skin),
+        let Some(store) = &self.store else { return };
+        if !store.list().iter().any(|name| name == BASE_SKIN) { return; }
+        match store.load(BASE_SKIN, Some(&self.base)) {
+            Ok(skin) => self.base = skin,
             Err(e) => self.fail(e),
         }
     }
 
+    /// Whether the classic panels are on screen: not all the skins have them
+    fn shows_classic(&self) -> bool {
+        self.classic && self.skin.classic
+    }
+
+    /// If it cannot be read, the current skin stays
     fn load_skin(&mut self, name: &str) {
-        let Some(store) = &self.store else { return };
-        match store.load(name, self.base.as_ref()) {
+        let skin = match &self.store {
+            Some(store) if !name.is_empty() => store.load(name, Some(&self.base)),
+            _ => Ok(own_skin::skin()),
+        };
+        match skin {
             Ok(skin) => {
                 self.skin_name = name.to_string();
                 self.show_skin(skin);
             }
-            Err(e) => {
-                // Without the base skin the first screen already explains what to do
-                if self.base.is_some() || name != BASE_SKIN { self.fail(e); }
-                if let (None, Some(base)) = (&self.skin, self.base.clone()) {
-                    self.skin_name = BASE_SKIN.into();
-                    self.show_skin(base);
-                }
-            }
+            Err(e) => self.fail(e),
         }
     }
 
     fn show_skin(&mut self, skin: Skin) {
         self.problem = (!skin.damaged.is_empty())
             .then(|| format!("This skin has damaged files: {}", skin.damaged.join(", ")));
-        self.skin = Some(skin);
-        self.textures.clear();
+        self.skin = Rc::new(skin);
+        self.sprites = Rc::default();
     }
 
     fn load_textures(&mut self, ctx: &egui::Context) {
-        let Some(skin) = &self.skin else { return };
-        self.textures = Sheet::ALL.iter().filter_map(|sheet| {
-            let image = skin.sheet(*sheet)?;
-            let size = [image.width() as usize, image.height() as usize];
-            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-            Some((*sheet, ctx.load_texture(format!("{sheet:?}"), pixels, egui::TextureOptions::NEAREST)))
-        }).collect();
+        self.sprites = Rc::new(Sprites::load(ctx, &self.skin));
+        ctx.set_global_style(controls::style(&self.skin.window));
     }
 
     /// Skins dropped on the window. Wayland does not support it yet (winit 0.30).
     fn install_dropped(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).next());
         let (Some(path), Some(store)) = (dropped, &self.store) else { return };
-        match store.install(&path, self.base.as_ref()) {
-            Ok(name) => self.choose_skin(&name),
+        match store.install(&path, Some(&self.base)) {
+            Ok(name) => self.choose_skin(ctx, &name),
             Err(e) => self.fail(e),
         }
     }
@@ -337,29 +332,18 @@ impl Player {
         if let Err(e) = store.open_folder() { self.fail(e); }
     }
 
-    fn choose_skin(&mut self, name: &str) {
+    fn choose_skin(&mut self, ctx: &egui::Context, name: &str) {
+        let classic = self.shows_classic();
         self.load_skin(name);
+        // The size of the window is different with the other look
+        if self.shows_classic() != classic { self.window.reopen_now(ctx); }
         if self.skin_name == name { self.change(ConfigChange::Skin(name.to_string())); }
     }
 
     // ── Drawing ─────────────────────────────────────────────────────────────
 
     fn paint(&self, ui: &Ui, canvas: Canvas, blits: impl IntoIterator<Item = Blit>) {
-        for blit in blits {
-            let Some(texture) = self.textures.get(&blit.sheet) else { continue };
-            let [sheet_width, sheet_height] = texture.resolution().map(|side| side as u32);
-            // Some skins have smaller images than Winamp's
-            let width = blit.size.0.min(sheet_width.saturating_sub(blit.src.0));
-            let height = blit.size.1.min(sheet_height.saturating_sub(blit.src.1));
-            if width == 0 || height == 0 { continue; }
-            let uv = |x: u32, y: u32| pos2(x as f32 / sheet_width as f32, y as f32 / sheet_height as f32);
-            ui.painter().image(
-                texture.id(),
-                canvas.rect(blit.dst.0, blit.dst.1, width, height),
-                Rect::from_min_max(uv(blit.src.0, blit.src.1), uv(blit.src.0 + width, blit.src.1 + height)),
-                Color32::WHITE,
-            );
-        }
+        self.sprites.paint(ui, canvas, blits);
     }
 
     /// Area that reacts to clicks. While pressed, it shows `pressed` at its place.
@@ -399,12 +383,7 @@ impl Player {
             PlaybackState::Paused => Playing::Paused,
         };
         let active = playing != Playing::Stopped;
-        let position = (active && self.view.duration > 0.0)
-            .then(|| self.seeking.unwrap_or((self.view.seconds / self.view.duration) as f32));
-        let seconds = match self.seeking {
-            Some(position) => position as f64 * self.view.duration,
-            None => self.view.seconds,
-        };
+        let (position, seconds) = self.shown_position();
         let title = marquee(&self.view.title, (self.started.elapsed().as_millis() / 220) as usize);
         self.paint(ui, canvas, layout::main_panel(&MainPanel {
             focused,
@@ -467,6 +446,25 @@ impl Player {
         }
 
         let (_, volume) = self.slider(ui, canvas, "volume", (107, 57, 65, 13), 14);
+        self.move_volume(volume);
+        let (_, balance) = self.slider(ui, canvas, "balance", (177, 57, 38, 13), 14);
+        self.move_balance(balance);
+        if position.is_some() {
+            let (response, value) = self.slider(ui, canvas, "position", (16, 72, 248, 10), 29);
+            self.move_position(&response, value);
+        } else {
+            self.seeking = None;
+        }
+    }
+
+    /// Position from 0 to 1, if it can be moved, and seconds to show
+    fn shown_position(&self) -> (Option<f32>, f64) {
+        let movable = self.view.playback != PlaybackState::Stopped && self.view.duration > 0.0;
+        let position = movable.then(|| self.seeking.unwrap_or((self.view.seconds / self.view.duration) as f32));
+        (position, self.seeking.map_or(self.view.seconds, |position| position as f64 * self.view.duration))
+    }
+
+    fn move_volume(&mut self, volume: Option<f32>) {
         if let Some(volume) = volume {
             let volume = (volume * 100.0).round() as i32;
             if volume != self.view.volume {
@@ -474,7 +472,9 @@ impl Player {
                 self.send(UserAction::SetVolume(volume));
             }
         }
-        let (_, balance) = self.slider(ui, canvas, "balance", (177, 57, 38, 13), 14);
+    }
+
+    fn move_balance(&mut self, balance: Option<f32>) {
         if let Some(balance) = balance {
             let balance = balance * 2.0 - 1.0;
             let balance = if balance.abs() < 0.2 { 0.0 } else { balance };
@@ -483,27 +483,26 @@ impl Player {
                 self.send(UserAction::SetBalance(balance));
             }
         }
-        if position.is_some() {
-            let (response, value) = self.slider(ui, canvas, "position", (16, 72, 248, 10), 29);
-            if response.clicked() || response.drag_stopped() {
-                if let Some(position) = value.or(self.seeking) {
-                    let seconds = position as f64 * self.view.duration;
-                    self.view.seconds = seconds;
-                    self.send(UserAction::Seek(seconds));
-                }
-                self.seeking = None;
-            } else if response.is_pointer_button_down_on() {
-                self.seeking = value.or(self.seeking);
-            } else {
-                self.seeking = None;
+    }
+
+    /// Seeks when the slider is released
+    fn move_position(&mut self, response: &egui::Response, value: Option<f32>) {
+        if response.clicked() || response.drag_stopped() {
+            if let Some(position) = value.or(self.seeking) {
+                let seconds = position as f64 * self.view.duration;
+                self.view.seconds = seconds;
+                self.send(UserAction::Seek(seconds));
             }
+            self.seeking = None;
+        } else if response.is_pointer_button_down_on() {
+            self.seeking = value.or(self.seeking);
         } else {
             self.seeking = None;
         }
     }
 
     fn analyzer(&self, ui: &Ui, canvas: Canvas) {
-        let Some(skin) = &self.skin else { return };
+        let skin = self.skin.clone();
         let color = |index: usize| { let [r, g, b] = skin.vis_colors[index]; Color32::from_rgb(r, g, b) };
         for (i, (bar, peak)) in self.spectrum.bars.iter().zip(self.spectrum.peaks).enumerate() {
             let x = 24 + i as u32 * 4;
@@ -520,14 +519,7 @@ impl Player {
     }
 
     fn equalizer_window(&mut self, ui: &mut Ui, canvas: Canvas, focused: bool) {
-        let mut bands = self.view.bands;
-        let mut preamp = self.view.preamp;
-        // The engine takes a moment to confirm the slider that is moving
-        match self.dragged_band {
-            Some((0, db)) => preamp = db,
-            Some((band, db)) => bands[band - 1] = db,
-            None => {}
-        }
+        let (bands, preamp) = self.shown_bands();
         let mut sliders = [db_to_slider(preamp); 11];
         for (slider, db) in sliders[1..].iter_mut().zip(bands) { *slider = db_to_slider(db); }
         self.paint(ui, canvas, layout::equalizer_panel(&EqualizerPanel { focused, enabled: self.view.equalizer_on, auto: false, sliders }));
@@ -542,7 +534,19 @@ impl Player {
             self.send(UserAction::SetEqualizerEnabled(!self.view.equalizer_on));
         }
         let presets = self.button(ui, canvas, "presets", (217, 18, 44, 12), Some((Sheet::EqMain, 224, 176)));
-        egui::Popup::menu(&presets).show(|ui| {
+        self.presets_menu(&presets);
+
+        for (i, x) in EQ_SLIDER_X.into_iter().enumerate() {
+            let area = canvas.rect(x, 38, 14, 63);
+            let response = ui.interact(area, Id::unique(("eq band", i)), Sense::click_and_drag());
+            let from_top = response.interact_pointer_pos().map(|pointer| ((pointer.y - area.top()) / canvas.unit - 5.5) / 51.0);
+            let db = if i == 0 { preamp } else { bands[i - 1] };
+            self.move_band(response, i, db, from_top);
+        }
+    }
+
+    fn presets_menu(&self, button: &egui::Response) {
+        egui::Popup::menu(button).show(|ui| {
             scroll_menu(ui, |ui| for (i, name) in self.view.presets.iter().enumerate() {
                 if ui.selectable_label(i == self.view.preset, name).clicked() {
                     self.send(UserAction::SetEqualizerPreset(i));
@@ -550,26 +554,34 @@ impl Player {
                 }
             });
         });
+    }
 
-        for (i, x) in EQ_SLIDER_X.into_iter().enumerate() {
-            let area = canvas.rect(x, 38, 14, 63);
-            let response = ui.interact(area, Id::unique(("eq band", i)), Sense::click_and_drag());
-            let db = if i == 0 { preamp } else { bands[i - 1] };
-            let label = if i == 0 { "Preamp".to_string() } else { format!("{} Hz", EQ_BANDS_HZ[i - 1]) };
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let from_top = (pointer.y - area.top()) / canvas.unit - 5.5;
-                let new = slider_to_db(1.0 - from_top / 51.0);
-                if new != db {
-                    self.send(if i == 0 { UserAction::SetPreamp(new) } else { UserAction::SetEqualizerBand { band: i - 1, gain: new } });
-                }
-                self.dragged_band = Some((i, new));
+    /// Slider 0 is the preamp. `from_top` is where the pointer holds it, from 0 to 1.
+    fn move_band(&mut self, response: egui::Response, i: usize, db: f32, from_top: Option<f32>) {
+        let label = if i == 0 { "Preamp".to_string() } else { format!("{} Hz", EQ_BANDS_HZ[i - 1]) };
+        if let Some(from_top) = from_top {
+            let new = slider_to_db(1.0 - from_top);
+            if new != db {
+                self.send(if i == 0 { UserAction::SetPreamp(new) } else { UserAction::SetEqualizerBand { band: i - 1, gain: new } });
             }
-            if response.clicked() || response.drag_stopped() {
-                self.dragged_band = None;
-                self.send(UserAction::SaveEqualizer);
-            }
-            response.on_hover_text(format!("{label}: {db:+.1} dB"));
+            self.dragged_band = Some((i, new));
         }
+        if response.clicked() || response.drag_stopped() {
+            self.dragged_band = None;
+            self.send(UserAction::SaveEqualizer);
+        }
+        response.on_hover_text(format!("{label}: {db:+.1} dB"));
+    }
+
+    /// Bands and preamp to show: the engine takes a moment to confirm the slider that is moving
+    fn shown_bands(&self) -> ([f32; 10], f32) {
+        let (mut bands, mut preamp) = (self.view.bands, self.view.preamp);
+        match self.dragged_band {
+            Some((0, db)) => preamp = db,
+            Some((band, db)) => bands[band - 1] = db,
+            None => {}
+        }
+        (bands, preamp)
     }
 
     /// Curve through the ten bands, with the colors of the skin
@@ -590,9 +602,10 @@ impl Player {
     }
 
     fn playlist_window(&mut self, ui: &mut Ui, canvas: Canvas, focused: bool) {
-        let Some(style) = self.skin.as_ref().map(|skin| skin.playlist.clone()) else { return };
+        let style = self.skin.playlist.clone();
         let height = self.playlist_height;
         let rows = visible_rows(height);
+        self.visible_rows = rows;
         let last_first = self.view.queue_len.saturating_sub(rows);
         let bottom = height - 38;
         let color = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
@@ -601,7 +614,7 @@ impl Player {
         let list = canvas.rect(12, 20, 243, height - 58);
         ui.painter().rect_filled(list, 0.0, color(style.normal_bg));
         let font = egui::FontId::proportional(9.5 * canvas.unit);
-        let mut play = None;
+        let (mut play, mut clicked) = (None, None);
         for (line, (index, name, duration)) in self.view.rows.iter().take(rows).enumerate() {
             let y = 23 + line as u32 * ROW_HEIGHT;
             let area = canvas.rect(12, y, 243, ROW_HEIGHT);
@@ -617,18 +630,10 @@ impl Player {
             if response.double_clicked() {
                 play = Some(*index);
             } else if response.clicked() {
-                let modifiers = ui.input(|i| i.modifiers);
-                if modifiers.shift {
-                    self.selection = (self.anchor.min(*index)..=self.anchor.max(*index)).collect();
-                } else if modifiers.command {
-                    if !self.selection.remove(index) { self.selection.insert(*index); }
-                    self.anchor = *index;
-                } else {
-                    self.selection = BTreeSet::from([*index]);
-                    self.anchor = *index;
-                }
+                clicked = Some(*index);
             }
         }
+        if let Some(index) = clicked { self.select(ui, index); }
         if let Some(index) = play { self.send(UserAction::PlayPosition(index)); }
 
         // Scroll with the wheel and the bar
@@ -672,11 +677,26 @@ impl Player {
         if grip.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::South)); }
     }
 
+    /// Click on a song
+    fn select(&mut self, ui: &Ui, index: usize) {
+        let modifiers = ui.input(|i| i.modifiers);
+        if modifiers.shift {
+            self.selection = (self.anchor.min(index)..=self.anchor.max(index)).collect();
+            return;
+        }
+        if modifiers.command {
+            if !self.selection.remove(&index) { self.selection.insert(index); }
+        } else {
+            self.selection = BTreeSet::from([index]);
+        }
+        self.anchor = index;
+    }
+
     fn wheel(&mut self, rows: f32, last_first: usize) {
         // Small movements of a touchpad add up until they make a whole row
-        self.library.wheel_rest += rows;
-        let whole = self.library.wheel_rest.trunc();
-        self.library.wheel_rest -= whole;
+        self.wheel_rest += rows;
+        let whole = self.wheel_rest.trunc();
+        self.wheel_rest -= whole;
         self.first_row = (self.first_row as f32 - whole).clamp(0.0, last_first as f32) as usize;
     }
 
@@ -685,9 +705,15 @@ impl Player {
         let add = menu(14, "add").on_hover_text("Add from the library");
         let (remove, select, misc, list) = (menu(43, "rem"), menu(72, "sel"), menu(101, "misc"), menu(231, "list"));
         if add.clicked() { self.library.open = true; }
-        let all = 0..self.view.queue_len;
+        self.song_menus(&remove, &select, &misc);
+        egui::Popup::menu(&list).show(|ui| {
+            if ui.button("Open library").clicked() { self.library.open = true; }
+        });
+    }
 
-        egui::Popup::menu(&remove).show(|ui| {
+    fn song_menus(&mut self, remove: &egui::Response, select: &egui::Response, misc: &egui::Response) {
+        let all = 0..self.view.queue_len;
+        egui::Popup::menu(remove).show(|ui| {
             if ui.button("Remove selected").clicked() { self.remove_selected(); }
             if ui.button("Keep only selected").clicked() {
                 self.send(UserAction::RemoveFromQueue(all.clone().filter(|i| !self.selection.contains(i)).collect()));
@@ -698,19 +724,16 @@ impl Player {
                 self.selection.clear();
             }
         });
-        egui::Popup::menu(&select).show(|ui| {
+        egui::Popup::menu(select).show(|ui| {
             if ui.button("Select all").clicked() { self.selection = all.clone().collect(); }
             if ui.button("Select none").clicked() { self.selection.clear(); }
             if ui.button("Invert selection").clicked() {
                 self.selection = all.clone().filter(|i| !self.selection.contains(i)).collect();
             }
         });
-        egui::Popup::menu(&misc).show(|ui| {
+        egui::Popup::menu(misc).show(|ui| {
             if ui.button("Shuffle").clicked() { self.selection.clear(); self.send(UserAction::ShuffleQueue); }
             if ui.button("Go to current song").clicked() { self.followed_position = None; }
-        });
-        egui::Popup::menu(&list).show(|ui| {
-            if ui.button("Open library").clicked() { self.library.open = true; }
         });
     }
 
@@ -726,9 +749,10 @@ impl Player {
             ui.separator();
             ui.label("Skin");
             let skins = self.store.as_ref().map(Store::list).unwrap_or_default();
+            if ui.selectable_label(self.skin_name.is_empty(), "Alquife").clicked() { self.choose_skin(&ctx, ""); }
             for name in skins {
                 if ui.selectable_label(name == self.skin_name, name.trim_end_matches(".wsz")).clicked() {
-                    self.choose_skin(&name);
+                    self.choose_skin(&ctx, &name);
                 }
             }
             if ui.button("Add skins (.wsz)…").on_hover_text("Opens the folder where they are kept").clicked() {
@@ -738,9 +762,18 @@ impl Player {
             ui.horizontal(|ui| {
                 ui.label("Size");
                 for (scale, name) in [(0, "Auto"), (1, "1x"), (2, "2x"), (3, "3x"), (4, "4x")] {
-                    if ui.selectable_label(self.scale == scale, name).clicked() { self.set_scale(scale); }
+                    if ui.selectable_label(self.scale == scale, name).clicked() {
+                        self.set_scale(scale);
+                        if !self.shows_classic() { self.rescale(&ctx); }
+                    }
                 }
             });
+            let classic = egui::Button::selectable(self.shows_classic(), "Classic Winamp panels");
+            if ui.add_enabled(self.skin.classic, classic).on_disabled_hover_text("Choose a skin that has them").clicked() {
+                self.classic = !self.classic;
+                self.change(ConfigChange::Classic(self.classic));
+                self.window.reopen_now(&ctx);
+            }
             ui.separator();
             if ui.selectable_label(self.view.non_stop, "Continue with similar songs").clicked() {
                 self.change(ConfigChange::NonStop(!self.view.non_stop));
@@ -749,6 +782,7 @@ impl Player {
                 self.change(ConfigChange::Notifications(!self.view.notifications));
             }
             ui.separator();
+            if ui.button("Minimize").clicked() { ctx.send_viewport_cmd(ViewportCommand::Minimized(true)); }
             if ui.button("Quit").clicked() { ctx.send_viewport_cmd(ViewportCommand::Close); }
         }));
     }
@@ -778,6 +812,13 @@ impl Player {
         self.set_scale(if current >= 3 { 1 } else { current + 1 });
     }
 
+    fn save_unit(&mut self) {
+        if self.window.unit != self.saved_unit {
+            self.saved_unit = self.window.unit;
+            self.change(ConfigChange::Unit(self.saved_unit));
+        }
+    }
+
     fn fit_window(&mut self, ctx: &egui::Context, area: Rect) -> Canvas {
         let height = self.playlist_height;
         let unit = self.window.update(ctx, self.scale, self.show_equalizer, self.show_playlist.then_some(&mut self.playlist_height));
@@ -790,10 +831,7 @@ impl Player {
                 ctx.request_repaint_after(Duration::from_millis(550));
             }
         }
-        if self.window.unit != self.saved_unit {
-            self.saved_unit = self.window.unit;
-            self.change(ConfigChange::Unit(self.saved_unit));
-        }
+        self.save_unit();
         // In the middle when the system gives more room than needed
         let used = window_size(self.show_equalizer, self.show_playlist.then_some(self.playlist_height), unit);
         let screen = ctx.pixels_per_point();
@@ -826,64 +864,8 @@ impl Player {
         }
     }
 
-    /// Shown until there is a skin to draw the player with
-    fn first_screen(&mut self, ui: &mut Ui) {
-        if let Some(download) = &self.download {
-            match download.try_recv() {
-                Ok(result) => {
-                    self.download = None;
-                    let saved = result.and_then(|bytes| self.store.as_ref().ok_or("There is no settings folder")?.save_base(&bytes));
-                    match saved {
-                        Ok(()) => {
-                            self.problem = None;
-                            self.load_base();
-                            self.load_skin(BASE_SKIN);
-                        }
-                        Err(e) => self.fail(format!("Could not get the skin: {e}")),
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.download = None,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        egui::CentralPanel::default().show(ui, |ui| {
-            let drag = ui.interact(ui.max_rect(), Id::unique("first screen"), Sense::drag());
-            if drag.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag); }
-            ui.vertical_centered(|ui| {
-                ui.add_space(30.0);
-                ui.heading("Alquife needs a Winamp skin");
-                ui.add_space(8.0);
-                ui.label(format!("Download the classic Winamp 2.91 skin (101 KB) from {}?", store::BASE_SKIN_SITE));
-                ui.label("It is saved in the settings folder and is not asked again.");
-                ui.add_space(12.0);
-                if self.download.is_some() {
-                    ui.spinner();
-                } else if ui.button("Download").clicked() {
-                    self.start_download(ui.ctx());
-                }
-                if ui.button("Quit").clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Close); }
-                ui.add_space(8.0);
-                ui.weak("To use another complete skin: alquife gui --skin file.wsz");
-                if let Some(problem) = &self.problem {
-                    ui.colored_label(ui.visuals().error_fg_color, problem);
-                }
-            });
-        });
-    }
-
-    fn start_download(&mut self, ctx: &egui::Context) {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        self.download = Some(receiver);
-        self.problem = None;
-        let ctx = ctx.clone();
-        self.runtime.spawn(async move {
-            let _ = sender.send(store::download_base().await);
-            ctx.request_repaint();
-        });
-    }
-
     fn update_view(&mut self) {
-        let rows = visible_rows(self.playlist_height);
+        let rows = self.visible_rows;
         // If the engine is writing right now, the previous copy is good for one more frame
         let Ok(state) = self.state.try_read() else { return };
         self.view = View::read(&state, self.first_row, rows, &self.selection);
@@ -910,28 +892,17 @@ impl Player {
         }
         self.install_dropped(&ctx);
         self.update_view();
-        self.library.show(&ctx, &self.state, &self.actions);
-        if self.skin.is_none() {
-            self.first_screen(ui);
-            return;
-        }
 
         let elapsed = self.last_frame.elapsed().as_secs_f32().min(0.5);
         self.last_frame = Instant::now();
         let playing = self.view.playback == PlaybackState::Playing;
         self.spectrum.update(playing.then_some(&*self.tap), elapsed);
 
-        if self.textures.is_empty() { self.load_textures(&ctx); }
-        let canvas = self.fit_window(&ctx, ui.max_rect());
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if self.sprites.is_empty() { self.load_textures(&ctx); }
+        let canvas = if self.shows_classic() { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
+        self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin: &self.skin, unit: self.window.unit });
         self.keyboard(ui);
-        let (equalizer, playlist) = (self.show_equalizer, self.show_playlist);
-        self.main_window(ui, canvas, focused);
-        if equalizer { self.equalizer_window(ui, canvas.below(PANEL_HEIGHT), focused); }
-        if playlist {
-            let top = if equalizer { 2 * PANEL_HEIGHT } else { PANEL_HEIGHT };
-            self.playlist_window(ui, canvas.below(top), focused);
-        }
+        let scrolling = if self.shows_classic() { self.classic_window(ui, canvas) } else { self.modern_window(ui, canvas) };
         if let Some(problem) = self.problem.clone() {
             egui::Window::new("Skin").collapsible(false).resizable(false).show(&ctx, |ui| {
                 ui.label(problem);
@@ -942,9 +913,24 @@ impl Player {
         // The analyzer needs a fluid animation; otherwise only the title moves
         if playing || !self.spectrum.is_still() {
             ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.view.title.chars().count() > TITLE_COLUMNS {
+        } else if scrolling {
             ctx.request_repaint_after(Duration::from_millis(220));
         }
+    }
+}
+
+impl Player {
+    /// Returns whether the title is moving
+    fn classic_window(&mut self, ui: &mut Ui, canvas: Canvas) -> bool {
+        let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
+        let (equalizer, playlist) = (self.show_equalizer, self.show_playlist);
+        self.main_window(ui, canvas, focused);
+        if equalizer { self.equalizer_window(ui, canvas.below(PANEL_HEIGHT), focused); }
+        if playlist {
+            let top = if equalizer { 2 * PANEL_HEIGHT } else { PANEL_HEIGHT };
+            self.playlist_window(ui, canvas.below(top), focused);
+        }
+        self.view.title.chars().count() > TITLE_COLUMNS
     }
 }
 

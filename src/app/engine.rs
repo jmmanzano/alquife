@@ -39,6 +39,10 @@ pub enum UserAction {
     LoadAlbums { artist_id: String, name: String },
     OpenCollection { collection: Collection, name: String, play: bool },
     PlayRadio(InternetRadioStation),
+    /// Search stations in Radio Browser; empty filters give the most popular ones
+    SearchRadio { name: String, country: String, genre: String },
+    /// Save a station found in Radio Browser to the server
+    AddRadio(InternetRadioStation),
     RefreshLibrary,
     SaveServer { base_url: String, username: String, password: String },
     SetAudioOutput(Option<String>),
@@ -61,6 +65,9 @@ pub enum ConfigChange {
     Skin(String),
     Scale(u8),
     Unit(f32),
+    Classic(bool),
+    WindowSize(u32, u32),
+    RadioBrowser(bool),
     ShowEqualizer(bool),
     ShowPlaylist(bool),
     PlaylistHeight(u32),
@@ -166,6 +173,14 @@ impl App {
             UserAction::LoadAlbums { artist_id, name } => self.expand_artist(artist_id, name),
             UserAction::OpenCollection { collection, name, play } => self.open_collection(collection, name, play),
             UserAction::PlayRadio(station) => { let _ = self.play_radio_station(&station).await; }
+            UserAction::SearchRadio { name, country, genre } => {
+                {
+                    let mut state = self.state.write().await;
+                    (state.radio.browser_query, state.radio.browser_country, state.radio.browser_genre) = (name, country, genre);
+                }
+                self.search_radio_browser().await;
+            }
+            UserAction::AddRadio(station) => self.add_browser_station(&station).await,
             UserAction::RefreshLibrary => self.spawn_library_load(true),
             UserAction::SaveServer { base_url, username, password } => {
                 {
@@ -192,6 +207,9 @@ impl App {
                     ConfigChange::Skin(name) => state.config.gui_skin = name,
                     ConfigChange::Scale(scale) => state.config.gui_scale = scale,
                     ConfigChange::Unit(unit) => state.config.gui_unit = unit,
+                    ConfigChange::RadioBrowser(on) => state.config.radio_browser_enabled = on,
+                    ConfigChange::Classic(on) => state.config.gui_classic = on,
+                    ConfigChange::WindowSize(width, height) => (state.config.gui_width, state.config.gui_height) = (width, height),
                     ConfigChange::ShowEqualizer(on) => state.config.gui_show_equalizer = on,
                     ConfigChange::ShowPlaylist(on) => state.config.gui_show_playlist = on,
                     ConfigChange::PlaylistHeight(height) => state.config.gui_playlist_height = height,

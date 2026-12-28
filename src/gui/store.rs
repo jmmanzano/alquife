@@ -1,14 +1,11 @@
-//! Skins on disk and download of the base one.
+//! Skins on disk.
 
 use std::path::{Path, PathBuf};
 
 use super::skin::Skin;
 
-/// Skin used when nothing else is chosen, and source of the pieces that others lack
+/// Classic skin that, if the user has it, lends the pieces that others lack
 pub const BASE_SKIN: &str = "base-2.91.wsz";
-pub const BASE_SKIN_SITE: &str = "r2.webampskins.org";
-const BASE_SKIN_URL: &str = "https://r2.webampskins.org/skins/5e4f10275dcb1fb211d4a8b4f1bda236.wsz";
-const BASE_SKIN_MD5: &str = "5e4f10275dcb1fb211d4a8b4f1bda236";
 
 pub struct Store {
     folder: PathBuf,
@@ -19,10 +16,6 @@ impl Store {
         Self { folder }
     }
 
-    pub fn has_base(&self) -> bool {
-        self.folder.join(BASE_SKIN).is_file()
-    }
-
     /// File names of the installed skins
     pub fn list(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten()
@@ -31,10 +24,6 @@ impl Store {
             .collect();
         names.sort_by_key(|name| name.to_lowercase());
         names
-    }
-
-    pub fn load_base(&self) -> Result<Skin, String> {
-        read(&self.folder.join(BASE_SKIN), None)
     }
 
     pub fn load(&self, name: &str, base: Option<&Skin>) -> Result<Skin, String> {
@@ -69,13 +58,6 @@ impl Store {
             .map_err(|e| format!("Could not open {}: {e}", self.folder.display()))
     }
 
-    pub fn save_base(&self, bytes: &[u8]) -> Result<(), String> {
-        if format!("{:x}", md5::compute(bytes)) != BASE_SKIN_MD5 {
-            return Err("The downloaded file is not the expected skin".into());
-        }
-        self.write(BASE_SKIN, bytes)
-    }
-
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
         std::fs::create_dir_all(&self.folder)
             .and_then(|()| std::fs::write(self.folder.join(name), bytes))
@@ -93,12 +75,6 @@ pub fn read(path: &Path, base: Option<&Skin>) -> Result<Skin, String> {
     Skin::from_wsz(&bytes, base).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
-pub async fn download_base() -> Result<Vec<u8>, String> {
-    let request = reqwest::Client::new().get(BASE_SKIN_URL).timeout(std::time::Duration::from_secs(30));
-    let response = request.send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
-    Ok(response.bytes().await.map_err(|e| e.to_string())?.to_vec())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,8 +86,7 @@ mod tests {
         let file = folder.path().join("fake.wsz");
         std::fs::write(&file, "not a skin").unwrap();
         assert!(store.install(&file, None).is_err());
-        assert!(store.save_base(b"something else").is_err());
-        assert!(store.list().is_empty() && !store.has_base());
+        assert!(store.list().is_empty());
     }
 
     #[test]

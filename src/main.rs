@@ -1,6 +1,7 @@
-//! Alquife - A terminal-based Subsonic music client
+//! Alquife - A Subsonic music client for the terminal and the desktop
 //!
 //! Features:
+//! - Terminal interface, and graphical window compatible with classic Winamp skins
 //! - Audio playback via FFmpeg and PipeWire sample rate switching
 //! - MPRIS2 desktop integration for media controls
 //! - Browse artists, albums, and playlists
@@ -21,6 +22,7 @@ mod updater;
 
 use clap::Parser;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::PathBuf;
 use tracing::{info, warn};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
@@ -29,7 +31,7 @@ use crate::app::App;
 use crate::config::paths::config_dir;
 use crate::config::Config;
 
-/// Alquife - Terminal Subsonic Music Client
+/// Alquife - Subsonic music client for the terminal and the desktop
 #[derive(Parser, Debug)]
 #[command(name = "alquife")]
 #[command(author, version, about, long_about = None)]
@@ -42,13 +44,17 @@ struct Args {
     #[arg(short, long, global = true)]
     verbose: bool,
 
+    /// Print the licenses of Alquife and of the software it includes
+    #[arg(long)]
+    licenses: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(clap::Subcommand, Debug)]
 enum Command {
-    /// Open the graphical interface, with the look of Winamp
+    /// Open the graphical interface, compatible with classic Winamp skins
     #[cfg(feature = "gui")]
     Gui {
         /// Skin file (.wsz) to use this time
@@ -56,6 +62,9 @@ enum Command {
         skin: Option<PathBuf>,
     },
 }
+
+/// Inside the program because it is also published as a single file
+const LICENSES: &str = concat!(include_str!("../LICENSE"), "\n\n", include_str!("../THIRD-PARTY-LICENSES.txt"));
 
 /// Only one copy may be open: they would overwrite each other's queue.
 /// The lock ends with the process.
@@ -121,6 +130,11 @@ fn init_logging(verbose: bool) -> Option<tracing_appender::non_blocking::WorkerG
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if args.licenses {
+        // Ignoring errors: the reader may close the pipe, as in "alquife --licenses | head"
+        let _ = std::io::stdout().write_all(LICENSES.as_bytes());
+        return Ok(());
+    }
     // Before opening the log, which belongs to the copy that is running
     let _lock = lock_session().map_err(anyhow::Error::msg)?;
 

@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - development
+  pull_request:
+    branches:
+      - development
 
 permissions:
   contents: read
@@ -13,7 +16,7 @@ env:
 
 jobs:
   windows:
-    name: Windows build
+    name: Windows build + installer
     runs-on: windows-latest
 
     steps:
@@ -26,8 +29,33 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Update third-party licenses
+        run: python packaging/third-party-licenses.py
+
       - name: Build release binary
+        env:
+          # Do not depend on the Visual C++ redistributable being installed
+          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo build --release --locked
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1
+
+      - name: Test Windows installer
+        shell: pwsh
+        run: ./packaging/windows/test-installer.ps1
+
+      - name: Test uninstall.bat
+        shell: pwsh
+        run: ./packaging/windows/test-uninstall.ps1
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v6
+        with:
+          name: alquife-dev-windows-installer
+          path: dist/alquife-windows-x86_64-setup.exe
+          if-no-files-found: error
 
       - name: Upload Windows binary
         uses: actions/upload-artifact@v6
@@ -58,6 +86,9 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Update third-party licenses
+        run: python3 packaging/third-party-licenses.py
 
       - name: Build release binary
         run: cargo build --release --locked

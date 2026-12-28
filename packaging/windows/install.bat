@@ -46,6 +46,10 @@ if errorlevel 1 (
   exit /b 1
 )
 
+for %%F in (LICENSE THIRD-PARTY-LICENSES.txt) do (
+  if exist "%SCRIPT_DIR%%%F" copy /Y "%SCRIPT_DIR%%%F" "%INSTALL_DIR%\%%F" >nul
+)
+
 if exist "%SOURCE_ICON%" (
   copy /Y "%SOURCE_ICON%" "%DEST_ICON%" >nul
 )

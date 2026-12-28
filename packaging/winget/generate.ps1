@@ -25,8 +25,8 @@ PublisherUrl: https://github.com/jmmanzano
 PackageName: Alquife
 PackageUrl: https://github.com/jmmanzano/alquife
 License: MIT
-LicenseUrl: https://github.com/jmmanzano/alquife/blob/master/LICENSE
-ShortDescription: A terminal-based Subsonic music client with FFmpeg playback.
+LicenseUrl: https://github.com/jmmanzano/alquife/blob/main/LICENSE
+ShortDescription: A Subsonic music client for the terminal and the desktop, powered by FFmpeg.
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
 "@ | Set-Content -Encoding utf8 "$OutputDir/$id.locale.en-US.yaml"
