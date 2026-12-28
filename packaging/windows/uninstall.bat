@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
 
 echo Alquife Windows uninstaller
 echo =============================
@@ -20,11 +20,30 @@ if not exist "%INSTALL_DIR%" (
 echo.
 echo This will uninstall Alquife from "%INSTALL_DIR%"
 echo.
+set "CONFIRM="
 set /p "CONFIRM=Are you sure you want to continue? (Y/N): "
 if /i not "%CONFIRM%"=="Y" (
   echo Uninstall cancelled.
   exit /b 0
 )
+
+REM The settings are in the same folder as the program
+echo.
+echo Your settings, themes, skins, equalizer presets and downloaded songs are in the same folder.
+set "REMOVE_CONFIG="
+set /p "REMOVE_CONFIG=Do you want to remove them too? (Y/N): "
+
+echo.
+echo Removing the program...
+if exist "%INSTALL_DIR%\alquife.exe" del /F /Q "%INSTALL_DIR%\alquife.exe"
+if exist "%INSTALL_DIR%\alquife.exe" (
+  echo Error: could not remove alquife.exe. Close Alquife and run this again.
+  exit /b 1
+)
+for %%F in (alquife.ico LICENSE THIRD-PARTY-LICENSES.txt) do (
+  if exist "%INSTALL_DIR%\%%F" del /F /Q "%INSTALL_DIR%\%%F"
+)
+if exist "%INSTALL_DIR%\ffmpeg" rmdir /S /Q "%INSTALL_DIR%\ffmpeg"
 
 echo.
 echo Removing shortcuts...
@@ -39,26 +58,16 @@ if exist "%DESKTOP_DIR%\%SHORTCUT_NAME%" (
 )
 
 echo.
-echo Removing installation directory...
-if exist "%INSTALL_DIR%" (
-  rmdir /S /Q "%INSTALL_DIR%"
-  echo Installation directory removed.
-)
-
-echo.
 echo Removing from PATH...
 call :RemoveFromPath "%INSTALL_DIR%"
+call :RemoveFromPath "%INSTALL_DIR%\ffmpeg\bin"
 
 echo.
-set /p "REMOVE_CONFIG=Do you want to remove configuration files and presets? (Y/N): "
 if /i "%REMOVE_CONFIG%"=="Y" (
-  if exist "%INSTALL_DIR%" (
-    rmdir /S /Q "%INSTALL_DIR%" >nul 2>&1
-  )
-  echo Configuration files were kept at "%INSTALL_DIR%".
-  echo You can manually delete this folder if desired.
+  rmdir /S /Q "%INSTALL_DIR%"
+  echo Settings removed.
 ) else (
-  echo Configuration files preserved at "%INSTALL_DIR%".
+  echo Your settings were kept in "%INSTALL_DIR%".
 )
 
 echo.

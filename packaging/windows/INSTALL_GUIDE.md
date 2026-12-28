@@ -43,9 +43,8 @@ El instalador nuevo se puede ejecutar sin desinstalar antes: retira el programa 
 
 ## Desinstalación
 
-**Atención:** `uninstall.bat` borra la carpeta `%LOCALAPPDATA%\Alquife\` completa, con la configuración, los temas, las skins y los ecualizadores. Si quieres conservarlos, copia antes esa carpeta a otro sitio.
-
-1. Ejecuta `uninstall.bat`
+1. Cierra Alquife y ejecuta `uninstall.bat`
 2. Confirma la desinstalación
+3. Elige si quieres borrar también la configuración, los temas, las skins, los ecualizadores y las canciones guardadas. Si no respondes `Y`, se conservan en `%LOCALAPPDATA%\Alquife\`
 
-También elimina los accesos directos y quita la carpeta de la variable PATH del usuario. Si instalaste Alquife en otra carpeta, esa carpeta hay que borrarla a mano.
+También elimina los accesos directos, el FFmpeg que haya descargado `install.bat` y sus carpetas de la variable PATH del usuario. Si instalaste Alquife en otra carpeta, esa carpeta hay que borrarla a mano.

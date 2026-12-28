@@ -25,4 +25,5 @@
 - Servers with a path in their address work.
 - The password is no longer written in logs or messages. On Linux, only its owner can read the configuration file.
 - An invalid configuration file is backed up instead of being lost.
+- `uninstall.bat` on Windows keeps the settings unless you ask to remove them.
 - The PipeWire sample rate is restored when Alquife is closed or after a crash.

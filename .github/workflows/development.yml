@@ -46,6 +46,10 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/test-installer.ps1
 
+      - name: Test uninstall.bat
+        shell: pwsh
+        run: ./packaging/windows/test-uninstall.ps1
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v6
         with:

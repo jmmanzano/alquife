@@ -90,6 +90,10 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/test-installer.ps1
 
+      - name: Test uninstall.bat
+        shell: pwsh
+        run: ./packaging/windows/test-uninstall.ps1
+
       - name: Create Windows zip artifact
         shell: pwsh
         run: |
