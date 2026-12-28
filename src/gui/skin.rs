@@ -11,6 +11,8 @@ const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ENTRIES: usize = 1024;
 const MAX_SHEET_SIDE: u32 = 2048;
+/// Letters of the active window titles in gen.bmp; those of the inactive ones are 8 pixels below
+pub const LETTERS_ROW: u32 = 88;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SkinError {
@@ -42,10 +44,14 @@ pub enum Sheet {
     /// Optional, only used by the collapsed equalizer
     EqEx,
     PlEdit,
+    /// Frame of the other windows, such as the library
+    Gen,
+    /// Buttons, scroll bars and colors of the other windows
+    GenEx,
 }
 
 impl Sheet {
-    pub const ALL: [Sheet; 15] = [
+    pub const ALL: [Sheet; 17] = [
         Sheet::Main,
         Sheet::TitleBar,
         Sheet::CButtons,
@@ -61,6 +67,8 @@ impl Sheet {
         Sheet::EqMain,
         Sheet::EqEx,
         Sheet::PlEdit,
+        Sheet::Gen,
+        Sheet::GenEx,
     ];
 
     fn file_name(self) -> &'static str {
@@ -80,11 +88,18 @@ impl Sheet {
             Sheet::EqMain => "eqmain.bmp",
             Sheet::EqEx => "eq_ex.bmp",
             Sheet::PlEdit => "pledit.bmp",
+            Sheet::Gen => "gen.bmp",
+            Sheet::GenEx => "genex.bmp",
         }
     }
 
     fn is_optional(self) -> bool {
         matches!(self, Sheet::NumsEx | Sheet::EqEx)
+    }
+
+    /// Early skins do not have it, and the player can be drawn without it
+    fn is_dispensable(self) -> bool {
+        matches!(self, Sheet::Gen | Sheet::GenEx)
     }
 }
 
@@ -112,6 +127,62 @@ impl Default for PlaylistStyle {
     }
 }
 
+/// Colors of the windows other than the player (first row of genex.bmp)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowStyle {
+    pub item_bg: Rgb,
+    pub item_text: Rgb,
+    pub window_bg: Rgb,
+    pub button_text: Rgb,
+    pub window_text: Rgb,
+    pub divider: Rgb,
+    pub selected_bg: Rgb,
+    pub selected_text: Rgb,
+    pub header_bg: Rgb,
+    pub header_text: Rgb,
+    pub scroll_bg: Rgb,
+}
+
+impl WindowStyle {
+    fn new(colors: Option<&RgbaImage>, frame: Option<&RgbaImage>, own_colors: bool, playlist: &PlaylistStyle) -> Self {
+        let pixel = |image: Option<&RgbaImage>, x, y| image.and_then(|image| image.get_pixel_checked(x, y)).map(|p| [p[0], p[1], p[2]]);
+        // Colors that a skin does not define have the background of the image
+        let unused = pixel(colors, 47, 0);
+        let color = |x| pixel(colors, x, 0).filter(|color| Some(*color) != unused);
+        let button_text = color(54).unwrap_or([0, 0, 0]);
+        if own_colors {
+            let item_text = color(50).unwrap_or(playlist.normal);
+            let window_bg = color(52).unwrap_or([56, 55, 87]);
+            let window_text = color(56).unwrap_or_else(|| readable_on(window_bg));
+            let selected_bg = color(86).or(color(60)).unwrap_or(playlist.selected_bg);
+            return Self {
+                item_bg: color(48).unwrap_or(playlist.normal_bg),
+                item_text, window_bg, button_text, window_text,
+                divider: color(58).unwrap_or(window_text),
+                selected_bg,
+                selected_text: color(84).unwrap_or(item_text),
+                header_bg: color(62).unwrap_or(window_bg),
+                header_text: color(64).unwrap_or(window_text),
+                scroll_bg: color(82).unwrap_or(window_bg),
+            };
+        }
+        // The colors of another skin would not match: use those of the playlist and the frame
+        let window_bg = pixel(frame, 139, 77).unwrap_or([56, 55, 87]);
+        let window_text = readable_on(window_bg);
+        let mix = |a: Rgb, b: Rgb| std::array::from_fn(|i| ((a[i] as u16 * 2 + b[i] as u16) / 3) as u8);
+        Self {
+            item_bg: playlist.normal_bg, item_text: playlist.normal, window_bg, button_text, window_text,
+            divider: mix(window_bg, window_text), selected_bg: playlist.selected_bg, selected_text: playlist.current,
+            header_bg: window_bg, header_text: window_text, scroll_bg: playlist.normal_bg,
+        }
+    }
+}
+
+fn readable_on([r, g, b]: Rgb) -> Rgb {
+    let light = r as u32 * 299 + g as u32 * 587 + b as u32 * 114 > 128_000;
+    if light { [0; 3] } else { [255; 3] }
+}
+
 /// Analyzer colors: background, dots, 16 bar levels from the top, 5 for the wave, peaks
 pub type VisColors = [Rgb; 24];
 
@@ -127,6 +198,9 @@ const DEFAULT_VIS_COLORS: VisColors = [
 pub struct Skin {
     sheets: HashMap<Sheet, RgbaImage>,
     pub playlist: PlaylistStyle,
+    pub window: WindowStyle,
+    /// Position and width of the letters A to Z of the window titles; empty if there are none
+    pub letters: Vec<(u32, u32)>,
     pub vis_colors: VisColors,
     /// Files that were present but could not be read, to warn the user
     pub damaged: Vec<String>,
@@ -154,19 +228,25 @@ impl Skin {
                 sheets.insert(Sheet::Balance, volume);
             }
         }
+        let own_colors = sheets.contains_key(&Sheet::GenEx);
         for sheet in Sheet::ALL {
             if sheets.contains_key(&sheet) || sheet.is_optional() {
                 continue;
             }
-            let image = base
-                .and_then(|base| base.sheets.get(&sheet))
-                .ok_or(SkinError::MissingSheet(sheet.file_name()))?;
-            sheets.insert(sheet, image.clone());
+            match base.and_then(|base| base.sheets.get(&sheet)) {
+                Some(image) => { sheets.insert(sheet, image.clone()); }
+                None if sheet.is_dispensable() => {}
+                None => return Err(SkinError::MissingSheet(sheet.file_name())),
+            }
         }
+        let playlist = files.text("pledit.txt").map(|t| parse_pledit(&t)).unwrap_or_default();
+        let window = WindowStyle::new(sheets.get(&Sheet::GenEx), sheets.get(&Sheet::Gen), own_colors, &playlist);
 
         Ok(Self {
+            letters: sheets.get(&Sheet::Gen).map(find_letters).unwrap_or_default(),
             sheets,
-            playlist: files.text("pledit.txt").map(|t| parse_pledit(&t)).unwrap_or_default(),
+            playlist,
+            window,
             vis_colors: files.text("viscolor.txt").map(|t| parse_viscolor(&t)).unwrap_or(DEFAULT_VIS_COLORS),
             damaged: files.damaged,
         })
@@ -175,6 +255,20 @@ impl Skin {
     pub fn sheet(&self, sheet: Sheet) -> Option<&RgbaImage> {
         self.sheets.get(&sheet)
     }
+}
+
+/// Letters of gen.bmp have different widths, separated by a column of the background color
+fn find_letters(image: &RgbaImage) -> Vec<(u32, u32)> {
+    let mut letters = Vec::new();
+    let Some(background) = image.get_pixel_checked(0, LETTERS_ROW) else { return letters };
+    let mut x = 1;
+    while letters.len() < 26 {
+        let width = (x..image.width()).take_while(|x| image.get_pixel(*x, LETTERS_ROW) != background).count() as u32;
+        if width == 0 || width > 20 { return Vec::new(); }
+        letters.push((x, width));
+        x += width + 1;
+    }
+    letters
 }
 
 /// Files of the archive that a skin can use, by lower case name and without folders
@@ -325,6 +419,40 @@ mod tests {
     }
 
     #[test]
+    fn a_complete_skin_does_not_need_the_library_images() {
+        let files: Vec<_> = Sheet::ALL.iter().filter(|s| !s.is_dispensable()).map(|s| (s.file_name(), bmp(4, 4, [1, 2, 3]))).collect();
+        let skin = Skin::from_wsz(&wsz(&files), None).unwrap();
+        assert!(skin.sheet(Sheet::Gen).is_none() && skin.letters.is_empty());
+        assert_eq!(skin.window.item_text, PlaylistStyle::default().normal);
+    }
+
+    #[test]
+    fn library_colors_come_from_the_skin_or_from_its_playlist() {
+        let playlist = PlaylistStyle { normal: [7, 7, 7], ..Default::default() };
+        let mut colors = RgbaImage::from_pixel(130, 75, image::Rgba([0, 198, 255, 255]));
+        colors.put_pixel(48, 0, image::Rgba([1, 1, 1, 255]));
+        colors.put_pixel(60, 0, image::Rgba([2, 2, 2, 255]));
+        let own = WindowStyle::new(Some(&colors), None, true, &playlist);
+        assert_eq!((own.item_bg, own.item_text, own.selected_bg), ([1; 3], [7; 3], [2; 3]));
+        let frame = RgbaImage::from_pixel(194, 109, image::Rgba([240, 240, 240, 255]));
+        let borrowed = WindowStyle::new(Some(&colors), Some(&frame), false, &playlist);
+        assert_eq!((borrowed.window_bg, borrowed.window_text, borrowed.selected_bg), ([240; 3], [0; 3], playlist.selected_bg));
+    }
+
+    #[test]
+    fn title_letters_have_their_own_width() {
+        let mut image = RgbaImage::from_pixel(200, 109, image::Rgba([9, 9, 9, 255]));
+        let mut x = 1;
+        for letter in 0..26 {
+            for _ in 0..4 + letter % 2 { image.put_pixel(x, LETTERS_ROW, image::Rgba([1, 1, 1, 255])); x += 1; }
+            x += 1;
+        }
+        let letters = find_letters(&image);
+        assert_eq!((letters.len(), letters[0], letters[1], letters[2]), (26, (1, 4), (6, 5), (12, 4)));
+        assert!(find_letters(&RgbaImage::new(194, 109)).is_empty());
+    }
+
+    #[test]
     fn balance_uses_the_volume_image_when_missing() {
         let skin = Skin::from_wsz(&wsz(&[("volume.bmp", bmp(4, 4, [7, 7, 7]))]), Some(&base())).unwrap();
         assert_eq!(color(&skin, Sheet::Balance), [7, 7, 7, 255]);
@@ -375,6 +503,8 @@ mod tests {
         assert!(skin.damaged.is_empty());
         assert_eq!(skin.sheet(Sheet::Main).unwrap().dimensions(), (275, 116));
         assert_eq!(skin.vis_colors, DEFAULT_VIS_COLORS);
+        assert_eq!(skin.letters.len(), 26);
+        assert_eq!(skin.window.item_text, [0, 255, 0]);
         assert_eq!(skin.playlist, PlaylistStyle { font: Some("Arial".into()), ..Default::default() });
     }
 }

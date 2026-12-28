@@ -5,6 +5,7 @@ mod library;
 mod player;
 mod skin;
 mod spectrum;
+mod sprites;
 mod store;
 mod window;
 

@@ -3,7 +3,7 @@
 //! Independent of the graphics library: the interface paints the pieces as textures and the
 //! tests compose them into an image. Sprite coordinates from Webamp (MIT, Jordan Eldredge).
 
-use super::skin::Sheet;
+use super::skin::{Sheet, LETTERS_ROW};
 
 pub const PANEL_WIDTH: u32 = 275;
 pub const PANEL_HEIGHT: u32 = 116;
@@ -200,6 +200,80 @@ pub fn playlist_frame(focused: bool, height: u32) -> Vec<Blit> {
     out
 }
 
+/// Width of a title written with the letters of the skin
+fn title_width(title: &str, letters: &[(u32, u32)]) -> u32 {
+    title.chars().map(|c| letter(c, letters).map_or(5, |(_, width)| width)).sum()
+}
+
+fn letter(c: char, letters: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let index = (c.to_ascii_uppercase() as u32).checked_sub('A' as u32)?;
+    letters.get(index as usize).copied()
+}
+
+/// Frame of a window of any size, with its title. The close button is part of it.
+pub fn window_frame(focused: bool, (width, height): (u32, u32), title: &str, letters: &[(u32, u32)]) -> Vec<Blit> {
+    use Sheet::Gen;
+    let (width, height) = (width.max(PANEL_WIDTH), height.max(PANEL_HEIGHT));
+    let row = if focused { 0 } else { 21 };
+    let mut out = Vec::new();
+    // Repeats a piece from `from` to `to`, cutting the last one
+    let across = |out: &mut Vec<Blit>, src: (u32, u32), size: (u32, u32), from: u32, to: u32, y: u32| {
+        let mut x = from;
+        while x < to {
+            let part = size.0.min(to - x);
+            out.push(blit(Gen, src, (part, size.1), (x, y)));
+            x += part;
+        }
+    };
+
+    let text = title_width(title, letters);
+    let middle = (text + 8).min(width - 100);
+    let left = (width - middle) / 2;
+    across(&mut out, (104, row), (25, 20), 25, left - 25, 0);
+    across(&mut out, (52, row), (25, 20), left, left + middle, 0);
+    across(&mut out, (104, row), (25, 20), left + middle + 25, width - 25, 0);
+    for (src, x) in [(0, 0), (26, left - 25), (78, left + middle), (130, width - 25)] {
+        out.push(blit(Gen, (src, row), (25, 20), (x, 0)));
+    }
+    if text + 8 <= middle {
+        let mut x = left + 4;
+        for c in title.chars() {
+            let Some((src, letter_width)) = letter(c, letters) else { x += 5; continue };
+            out.push(blit(Gen, (src, LETTERS_ROW + if focused { 0 } else { 8 }), (letter_width, 7), (x, 4)));
+            x += letter_width;
+        }
+    }
+
+    let bottom = height - 14;
+    let mut y = 20;
+    while y < bottom - 24 {
+        let part = (bottom - 24 - y).min(29);
+        out.push(blit(Gen, (127, 42), (11, part), (0, y)));
+        out.push(blit(Gen, (139, 42), (8, part), (width - 8, y)));
+        y += part;
+    }
+    out.push(blit(Gen, (158, 42), (11, 24), (0, bottom - 24)));
+    out.push(blit(Gen, (170, 42), (8, 24), (width - 8, bottom - 24)));
+    across(&mut out, (127, 72), (25, 14), 125, width - 125, bottom);
+    out.push(blit(Gen, (0, 42), (125, 14), (0, bottom)));
+    out.push(blit(Gen, (0, 57), (125, 14), (width - 125, bottom)));
+    out
+}
+
+/// Button of any width, without its text
+pub fn window_button(pressed: bool, (x, y): (u32, u32), width: u32) -> Vec<Blit> {
+    let row = if pressed { 15 } else { 0 };
+    let mut out = vec![blit(Sheet::GenEx, (0, row), (4, 15), (x, y))];
+    let mut at = 4;
+    while at + 4 < width {
+        let part = (width - 4 - at).min(39);
+        out.push(blit(Sheet::GenEx, (4, row), (part, 15), (x + at, y)));
+        at += part;
+    }
+    out.push(blit(Sheet::GenEx, (43, row), (4, 15), (x + width - 4, y)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +309,17 @@ mod tests {
     fn pieces_never_leave_the_panel() {
         for b in all_states() {
             assert!(b.dst.0 + b.size.0 <= PANEL_WIDTH && b.dst.1 + b.size.1 <= PANEL_HEIGHT, "{b:?}");
+        }
+        let letters: Vec<_> = (0..26).map(|i| (1 + i * 7, 6)).collect();
+        for size in [(0, 0), (275, 116), (276, 117), (301, 145), (900, 700)] {
+            for title in ["", "Alquife Library", "A title that is much longer than the smallest window allowed for it"] {
+                for b in window_frame(true, size, title, &letters) {
+                    assert!(b.dst.0 + b.size.0 <= size.0.max(PANEL_WIDTH) && b.dst.1 + b.size.1 <= size.1.max(PANEL_HEIGHT), "{b:?}");
+                }
+            }
+        }
+        for width in [8, 47, 48, 200] {
+            assert_eq!(window_button(false, (0, 0), width).iter().map(|b| b.size.0).sum::<u32>(), width);
         }
         for height in [0, 116, 117, 145, 400] {
             for b in playlist_frame(true, height) {

@@ -1,18 +1,19 @@
 //! The Winamp window: player, equalizer and playlist, drawn with the skin.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, pos2, vec2, Color32, Id, Key, Pos2, Rect, Sense, Ui, ViewportCommand};
+use eframe::egui::{self, pos2, vec2, Color32, Id, Key, Rect, Sense, Ui, ViewportCommand};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::warn;
 
 use super::layout::{self, Blit, EqualizerPanel, MainPanel, Playing, EQ_SLIDER_X, PANEL_HEIGHT, PANEL_WIDTH};
-use super::library::Library;
+use super::library::{self, Library, Look};
 use super::skin::{Sheet, Skin};
 use super::spectrum::{Spectrum, LEVELS};
+use super::sprites::{Canvas, Sprites};
 use super::store::{self, Store, BASE_SKIN};
 use super::window::{valid_playlist_height, window_size, WindowSize};
 use crate::app::{format_duration, AppState, ConfigChange, PlaybackState, SharedState, UserAction};
@@ -20,7 +21,6 @@ use crate::audio::tap::SampleTap;
 use crate::config::equalizer::EQ_BANDS_HZ;
 
 const ROW_HEIGHT: u32 = 13;
-/// The playlist grows by whole border tiles
 /// Range of the equalizer sliders, in dB
 const EQ_RANGE: f32 = 20.0;
 /// Characters of the title that fit in the marquee
@@ -133,28 +133,6 @@ fn db_to_slider(db: f32) -> f32 {
     (db / EQ_RANGE + 1.0) / 2.0
 }
 
-/// Converts skin pixels to the screen, always to whole screen pixels
-#[derive(Clone, Copy)]
-struct Canvas {
-    origin: Pos2,
-    unit: f32,
-}
-
-impl Canvas {
-    fn rect(&self, x: u32, y: u32, width: u32, height: u32) -> Rect {
-        Rect::from_min_size(self.point(x, y), vec2(width as f32, height as f32) * self.unit)
-    }
-
-    fn point(&self, x: u32, y: u32) -> Pos2 {
-        self.origin + vec2(x as f32, y as f32) * self.unit
-    }
-
-    /// The same canvas, starting lower
-    fn below(&self, y: u32) -> Self {
-        Self { origin: self.point(0, y), ..*self }
-    }
-}
-
 pub struct Player {
     state: SharedState,
     actions: UnboundedSender<UserAction>,
@@ -166,7 +144,7 @@ pub struct Player {
     base: Option<Skin>,
     skin: Option<Skin>,
     skin_name: String,
-    textures: HashMap<Sheet, egui::TextureHandle>,
+    sprites: Sprites,
     download: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
     problem: Option<String>,
 
@@ -184,6 +162,8 @@ pub struct Player {
     /// Where a selection with Shift starts
     anchor: usize,
     first_row: usize,
+    /// Part of a row left over from the mouse wheel
+    wheel_rest: f32,
     followed_position: Option<usize>,
     balance: f32,
     /// Position being dragged, sent when released
@@ -212,7 +192,7 @@ impl Player {
             base: None,
             skin: None,
             skin_name: if config.gui_skin.is_empty() { BASE_SKIN.into() } else { config.gui_skin.clone() },
-            textures: HashMap::new(),
+            sprites: Sprites::default(),
             download: None,
             problem: None,
             scale: config.gui_scale.min(4),
@@ -225,6 +205,7 @@ impl Player {
             selection: BTreeSet::new(),
             anchor: 0,
             first_row: 0,
+            wheel_rest: 0.0,
             followed_position: None,
             balance: 0.0,
             seeking: None,
@@ -257,6 +238,7 @@ impl Player {
     /// A window has just been opened to draw the player
     pub fn attach(&mut self, ctx: &egui::Context) {
         self.window.opened();
+        self.library.reopened();
         self.load_textures(ctx);
     }
 
@@ -309,17 +291,13 @@ impl Player {
         self.problem = (!skin.damaged.is_empty())
             .then(|| format!("This skin has damaged files: {}", skin.damaged.join(", ")));
         self.skin = Some(skin);
-        self.textures.clear();
+        self.sprites = Sprites::default();
     }
 
     fn load_textures(&mut self, ctx: &egui::Context) {
         let Some(skin) = &self.skin else { return };
-        self.textures = Sheet::ALL.iter().filter_map(|sheet| {
-            let image = skin.sheet(*sheet)?;
-            let size = [image.width() as usize, image.height() as usize];
-            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-            Some((*sheet, ctx.load_texture(format!("{sheet:?}"), pixels, egui::TextureOptions::NEAREST)))
-        }).collect();
+        self.sprites = Sprites::load(ctx, skin);
+        ctx.set_global_style(library::style(&skin.window));
     }
 
     /// Skins dropped on the window. Wayland does not support it yet (winit 0.30).
@@ -345,21 +323,7 @@ impl Player {
     // ── Drawing ─────────────────────────────────────────────────────────────
 
     fn paint(&self, ui: &Ui, canvas: Canvas, blits: impl IntoIterator<Item = Blit>) {
-        for blit in blits {
-            let Some(texture) = self.textures.get(&blit.sheet) else { continue };
-            let [sheet_width, sheet_height] = texture.resolution().map(|side| side as u32);
-            // Some skins have smaller images than Winamp's
-            let width = blit.size.0.min(sheet_width.saturating_sub(blit.src.0));
-            let height = blit.size.1.min(sheet_height.saturating_sub(blit.src.1));
-            if width == 0 || height == 0 { continue; }
-            let uv = |x: u32, y: u32| pos2(x as f32 / sheet_width as f32, y as f32 / sheet_height as f32);
-            ui.painter().image(
-                texture.id(),
-                canvas.rect(blit.dst.0, blit.dst.1, width, height),
-                Rect::from_min_max(uv(blit.src.0, blit.src.1), uv(blit.src.0 + width, blit.src.1 + height)),
-                Color32::WHITE,
-            );
-        }
+        self.sprites.paint(ui, canvas, blits);
     }
 
     /// Area that reacts to clicks. While pressed, it shows `pressed` at its place.
@@ -674,9 +638,9 @@ impl Player {
 
     fn wheel(&mut self, rows: f32, last_first: usize) {
         // Small movements of a touchpad add up until they make a whole row
-        self.library.wheel_rest += rows;
-        let whole = self.library.wheel_rest.trunc();
-        self.library.wheel_rest -= whole;
+        self.wheel_rest += rows;
+        let whole = self.wheel_rest.trunc();
+        self.wheel_rest -= whole;
         self.first_row = (self.first_row as f32 - whole).clamp(0.0, last_first as f32) as usize;
     }
 
@@ -910,7 +874,6 @@ impl Player {
         }
         self.install_dropped(&ctx);
         self.update_view();
-        self.library.show(&ctx, &self.state, &self.actions);
         if self.skin.is_none() {
             self.first_screen(ui);
             return;
@@ -921,8 +884,11 @@ impl Player {
         let playing = self.view.playback == PlaybackState::Playing;
         self.spectrum.update(playing.then_some(&*self.tap), elapsed);
 
-        if self.textures.is_empty() { self.load_textures(&ctx); }
+        if self.sprites.is_empty() { self.load_textures(&ctx); }
         let canvas = self.fit_window(&ctx, ui.max_rect());
+        if let Some(skin) = &self.skin {
+            self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin, unit: self.window.unit });
+        }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         self.keyboard(ui);
         let (equalizer, playlist) = (self.show_equalizer, self.show_playlist);
