@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Icon in the system tray for the graphical window, with a menu to show it, change the song and quit.
+- Opening Alquife again shows the window that is already open.
+
+### Changed
+
+- Minimizing the graphical window sends it to the system tray.
+
+### Fixed
+
+- On Windows, the graphical window no longer opens a terminal next to it.
+
 ## 1.0.0
 
 ### Added

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use eframe::egui::{self, vec2, Align2, Id, Key, Sense, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::controls::{color, font, Look, Pane, ROW_HEIGHT, SCROLL_WIDTH};
+use super::controls::{TitleButton, color, font, Look, Pane, ROW_HEIGHT, SCROLL_WIDTH};
 use super::layout::{PANEL_HEIGHT, PANEL_WIDTH};
 use super::sprites::Canvas;
 use crate::app::{AppState, Collection, ConfigChange, SharedState, UserAction};
@@ -46,6 +46,8 @@ pub struct Library {
     base_url: String,
     username: String,
     password: String,
+    /// The minimize button has been pressed
+    minimize: bool,
     outputs: Vec<crate::audio::AudioSink>,
 }
 
@@ -77,6 +79,10 @@ impl Row {
     }
 }
 
+pub fn library_viewport() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("library")
+}
+
 impl Library {
     pub fn new(config: &Config) -> Self {
         let configured = config.is_configured();
@@ -96,6 +102,7 @@ impl Library {
             base_url: config.base_url.clone(),
             username: config.username.clone(),
             password: config.password.clone(),
+            minimize: false,
             outputs: Vec::new(),
         }
     }
@@ -105,8 +112,9 @@ impl Library {
         self.initial_size = self.size;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) {
-        if !self.open { return; }
+    /// Returns whether its minimize button has been pressed
+    pub fn show(&mut self, ctx: &egui::Context, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) -> bool {
+        if !self.open { return false; }
         let points = |(width, height): (u32, u32)| vec2(width as f32, height as f32) * look.unit;
         let builder = egui::ViewportBuilder::default()
             .with_title("Alquife - Library")
@@ -114,12 +122,13 @@ impl Library {
             .with_decorations(false)
             .with_min_inner_size(points((PANEL_WIDTH, PANEL_HEIGHT)))
             .with_inner_size(points(self.initial_size));
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("library"), builder, |ui, _| {
+        ctx.show_viewport_immediate(library_viewport(), builder, |ui, _| {
             if ui.input(|i| i.viewport().close_requested()) { self.open = false; }
             self.window(ui, state, actions, look);
         });
         // Open it the next time as it was left
         if !self.open { self.initial_size = self.size; }
+        std::mem::take(&mut self.minimize)
     }
 
     fn window(&mut self, ui: &mut Ui, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) {
@@ -128,7 +137,11 @@ impl Library {
         let pixels = |points: f32| (points / look.unit + 0.01).floor() as u32;
         self.size = (pixels(area.width()).max(PANEL_WIDTH), pixels(area.height()).max(PANEL_HEIGHT));
         let pane = Pane { canvas, look, colors: &look.skin.window };
-        if pane.window(ui, "library", TITLE, self.size) { self.open = false; }
+        match pane.window(ui, "library", TITLE, self.size) {
+            Some(TitleButton::Close) => self.open = false,
+            Some(TitleButton::Minimize) => self.minimize = true,
+            None => {}
+        }
         self.sections(ui, pane);
         let send = |action| { let _ = actions.send(action); };
         // This window can wait for the engine, which never holds the state for long

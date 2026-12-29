@@ -9,12 +9,12 @@ mod skin;
 mod spectrum;
 mod sprites;
 mod store;
+mod tray;
 mod window;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use tokio::sync::mpsc;
@@ -22,25 +22,28 @@ use tracing::{info, warn};
 
 use crate::app::App;
 
+pub use tray::show_other_copy;
+use tray::Request;
+
 /// Open the window and run the player until it is closed
 pub fn run(app: App, runtime: &tokio::runtime::Runtime, skin: Option<PathBuf>) -> anyhow::Result<()> {
     let state = app.shared_state();
     let tap = app.sample_tap();
     let (actions, received) = mpsc::unbounded_channel();
     // The player outlives its window, which may be opened again with another size
-    let context = Arc::new(Mutex::new(None::<egui::Context>));
-    let engine_context = context.clone();
     let handle = runtime.handle().clone();
-    let player = Rc::new(RefCell::new(player::Player::new(state, actions, tap, skin)));
+    let player = Rc::new(RefCell::new(player::Player::new(state, actions, tap, skin, handle.clone())));
+    let requests = player.borrow().requests();
+    runtime.spawn(tray::watch_other_copies(requests.clone()));
     let engine = std::thread::Builder::new().name("engine".into()).spawn(move || {
-        handle.block_on(app.run_engine(received, move || {
-            if let Some(context) = engine_context.lock().ok().and_then(|context| context.clone()) { context.request_repaint(); }
-        }));
+        handle.block_on(app.run_engine(received, || requests.wake()));
+        // The window may be waiting in the tray
+        requests.send(Request::Quit);
     })?;
 
     let result = loop {
-        let result = open_window(&player, &context);
-        if result.is_err() || !player.borrow().wants_new_window() { break result; }
+        let result = open_window(&player);
+        if result.is_err() || !player.borrow_mut().wants_new_window() { break result; }
     };
     drop(player);
 
@@ -53,10 +56,11 @@ pub fn run(app: App, runtime: &tokio::runtime::Runtime, skin: Option<PathBuf>) -
     result.map_err(|e| anyhow::anyhow!("Could not open the window: {e}"))
 }
 
-fn open_window(player: &Rc<RefCell<player::Player>>, context: &Mutex<Option<egui::Context>>) -> eframe::Result {
+fn open_window(player: &Rc<RefCell<player::Player>>) -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../icons/alquife.png")).unwrap_or_default();
     let size = player.borrow().initial_size();
-    let options = eframe::NativeOptions {
+    let position = player.borrow().position;
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Alquife")
             .with_app_id("alquife-gui")
@@ -70,8 +74,8 @@ fn open_window(player: &Rc<RefCell<player::Player>>, context: &Mutex<Option<egui
         dithering: false,
         ..Default::default()
     };
+    options.viewport.position = position;
     eframe::run_native("alquife", options, Box::new(|creation| {
-        if let Ok(mut context) = context.lock() { *context = Some(creation.egui_ctx.clone()); }
         player.borrow_mut().attach(&creation.egui_ctx);
         Ok(Box::new(Window(player.clone())))
     }))

@@ -12,7 +12,7 @@ Lo más sencillo es usar el instalador, `alquife-windows-x86_64-setup.exe`, que 
    - Descarga e instala FFmpeg si no está disponible
    - Añade la carpeta a la variable PATH del usuario
 
-Los accesos directos abren Alquife en la terminal. Para abrir la ventana, escribe `alquife gui` en una terminal nueva.
+Los accesos directos abren Alquife en la terminal. Para abrir la ventana, escribe `alquife gui` en una terminal nueva o ejecuta `alquife-gui.exe`, que no abre ninguna terminal.
 
 ### Ubicación de los archivos
 
