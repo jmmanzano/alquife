@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 
-use eframe::egui::{self, vec2, Align2, Id, Key, Sense, Ui};
+use eframe::egui::{Align2, Id, Key, Sense, Ui};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::controls::{TitleButton, color, font, Look, Pane, ROW_HEIGHT, SCROLL_WIDTH};
+use super::controls::{color, font, Look, Pane, ROW_HEIGHT, SCROLL_WIDTH};
 use super::layout::{PANEL_HEIGHT, PANEL_WIDTH};
 use super::sprites::Canvas;
 use crate::app::{AppState, Collection, ConfigChange, SharedState, UserAction};
@@ -14,8 +14,10 @@ use crate::config::Config;
 use crate::subsonic::models::InternetRadioStation;
 
 const TITLE: &str = "Alquife Library";
-/// Size of the window the first time, in skin pixels
-const DEFAULT_SIZE: (u32, u32) = (340, 240);
+const DEFAULT_WIDTH: u32 = 340;
+/// The sections and the buttons fit
+pub const SMALLEST_WIDTH: u32 = PANEL_WIDTH;
+pub const SMALLEST_HEIGHT: u32 = 2 * PANEL_HEIGHT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab { Artists, Playlists, Radio, Internet, Server, Output }
@@ -30,9 +32,11 @@ impl Tab {
 
 pub struct Library {
     pub open: bool,
-    /// Current size and the one to open the window with, in skin pixels
+    /// In skin pixels. The height is that of the window.
+    pub width: u32,
     size: (u32, u32),
-    initial_size: (u32, u32),
+    /// The last click was here, and the keyboard is for its list
+    pub focused: bool,
     tab: Tab,
     filter: String,
     /// Name, country and genre to search in Radio Browser
@@ -46,8 +50,6 @@ pub struct Library {
     base_url: String,
     username: String,
     password: String,
-    /// The minimize button has been pressed
-    minimize: bool,
     outputs: Vec<crate::audio::AudioSink>,
 }
 
@@ -79,18 +81,15 @@ impl Row {
     }
 }
 
-pub fn library_viewport() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("library")
-}
-
 impl Library {
     pub fn new(config: &Config) -> Self {
         let configured = config.is_configured();
         Self {
             // Without a server there is nothing to play: ask for it first
             open: !configured,
-            size: DEFAULT_SIZE,
-            initial_size: DEFAULT_SIZE,
+            width: DEFAULT_WIDTH,
+            size: (DEFAULT_WIDTH, SMALLEST_HEIGHT),
+            focused: false,
             tab: if configured { Tab::Artists } else { Tab::Server },
             filter: String::new(),
             radio_search: Default::default(),
@@ -102,46 +101,26 @@ impl Library {
             base_url: config.base_url.clone(),
             username: config.username.clone(),
             password: config.password.clone(),
-            minimize: false,
             outputs: Vec::new(),
         }
     }
 
-    /// The main window has been opened again and this one with it: keep its size
-    pub fn reopened(&mut self) {
-        self.initial_size = self.size;
+    pub fn open(&mut self) {
+        self.open = true;
+        self.focused = true;
     }
 
-    /// Returns whether its minimize button has been pressed
-    pub fn show(&mut self, ctx: &egui::Context, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) -> bool {
-        if !self.open { return false; }
-        let points = |(width, height): (u32, u32)| vec2(width as f32, height as f32) * look.unit;
-        let builder = egui::ViewportBuilder::default()
-            .with_title("Alquife - Library")
-            .with_app_id("alquife-gui")
-            .with_decorations(false)
-            .with_min_inner_size(points((PANEL_WIDTH, PANEL_HEIGHT)))
-            .with_inner_size(points(self.initial_size));
-        ctx.show_viewport_immediate(library_viewport(), builder, |ui, _| {
-            if ui.input(|i| i.viewport().close_requested()) { self.open = false; }
-            self.window(ui, state, actions, look);
-        });
-        // Open it the next time as it was left
-        if !self.open { self.initial_size = self.size; }
-        std::mem::take(&mut self.minimize)
+    pub fn toggle(&mut self) {
+        if self.open { self.open = false; } else { self.open(); }
     }
 
-    fn window(&mut self, ui: &mut Ui, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) {
-        let area = ui.max_rect();
-        let canvas = Canvas { origin: area.min, unit: look.unit };
-        let pixels = |points: f32| (points / look.unit + 0.01).floor() as u32;
-        self.size = (pixels(area.width()).max(PANEL_WIDTH), pixels(area.height()).max(PANEL_HEIGHT));
-        let pane = Pane { canvas, look, colors: &look.skin.window };
-        match pane.window(ui, "library", TITLE, self.size) {
-            Some(TitleButton::Close) => self.open = false,
-            Some(TitleButton::Minimize) => self.minimize = true,
-            None => {}
-        }
+    /// Draw it in its place of the window. `corner` is whether the window is resized from its corner.
+    pub fn show(&mut self, ui: &mut Ui, canvas: Canvas, height: u32, corner: bool, state: &SharedState, actions: &UnboundedSender<UserAction>, look: Look) {
+        self.size = (self.width, height);
+        let area = canvas.rect(0, 0, self.width, height);
+        if ui.input(|i| i.pointer.any_pressed()) { self.focused = ui.rect_contains_pointer(area); }
+        let pane = Pane { id: "library", canvas, look, colors: &look.skin.window };
+        if pane.window(ui, TITLE, self.size, corner, false).is_some() { self.open = false; }
         self.sections(ui, pane);
         let send = |action| { let _ = actions.send(action); };
         // This window can wait for the engine, which never holds the state for long
@@ -262,7 +241,7 @@ impl Library {
             if let Some(open) = row.expanded { pane.arrow(ui, area, open, selected); }
             if response.clicked() {
                 self.selected = Some(row.id.clone());
-                if row.expanded.is_some() && !response.double_clicked() { self.toggle(row, state, send); }
+                if row.expanded.is_some() && !response.double_clicked() { self.expand(row, state, send); }
             }
             if response.double_clicked() { chosen = Some(row.target.clone()); }
         }
@@ -351,7 +330,7 @@ impl Library {
         send(UserAction::SearchRadio { name, country, genre });
     }
 
-    fn toggle(&mut self, row: &Row, state: &AppState, send: &impl Fn(UserAction)) {
+    fn expand(&mut self, row: &Row, state: &AppState, send: &impl Fn(UserAction)) {
         let Target::Collection(Collection::Artist(id)) = &row.target else { return };
         if self.expanded.remove(id) { return; }
         self.expanded.insert(id.clone());
@@ -361,7 +340,7 @@ impl Library {
     }
 
     fn keyboard(&mut self, ui: &Ui, rows: &[Row], visible: usize, chosen: &mut Option<Target>) {
-        if ui.ctx().egui_wants_keyboard_input() || rows.is_empty() { return; }
+        if !self.focused || ui.ctx().egui_wants_keyboard_input() || rows.is_empty() { return; }
         let selected = rows.iter().position(|row| Some(&row.id) == self.selected.as_ref());
         let pressed = |key| ui.input(|i| i.key_pressed(key));
         let next = if pressed(Key::ArrowDown) {

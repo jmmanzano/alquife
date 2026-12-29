@@ -29,10 +29,25 @@ fn frequency_name(hz: u32) -> String {
     if hz >= 1000 { format!("{}k", hz / 1000) } else { hz.to_string() }
 }
 
+/// Shares out the width of the window: the library takes the changes, down to its smallest size
+fn split(whole: u32, player: u32) -> (u32, u32) {
+    let library = whole.saturating_sub(player).max(library::SMALLEST_WIDTH);
+    (whole - library, library)
+}
+
 impl Player {
+    /// Size of the window with the library, and the smallest one it can have
+    pub(super) fn whole_size(&self) -> [(u32, u32); 2] {
+        if !self.library.open { return [self.size, SMALLEST]; }
+        [(self.size.0 + self.library.width, self.size.1), (SMALLEST.0 + library::SMALLEST_WIDTH, SMALLEST.1)]
+    }
+
     pub(super) fn free_window(&mut self, ctx: &egui::Context, area: Rect) -> Canvas {
         let before = self.size;
-        self.window.update_free(ctx, self.scale, SMALLEST, &mut self.size);
+        let [mut whole, smallest] = self.whole_size();
+        self.window.update_free(ctx, self.scale, smallest, &mut whole);
+        self.size = whole;
+        if self.library.open { (self.size.0, self.library.width) = split(whole.0, before.0); }
         if self.size != before { self.height_changed = Some(Instant::now()); }
         if let Some(changed) = self.height_changed {
             if changed.elapsed() > Duration::from_millis(500) {
@@ -57,9 +72,9 @@ impl Player {
     /// Returns whether the title is moving
     pub(super) fn modern_window(&mut self, ui: &mut Ui, canvas: Canvas) -> bool {
         let (skin, sprites) = (self.skin.clone(), self.sprites.clone());
-        let look = Look { sprites: &sprites, skin: &skin, unit: canvas.unit };
-        let pane = Pane { canvas, look, colors: &skin.window };
-        match pane.window(ui, "player", TITLE, self.size) {
+        let look = Look { sprites: &sprites, skin: &skin };
+        let pane = Pane { id: "player", canvas, look, colors: &skin.window };
+        match pane.window(ui, TITLE, self.size, !self.library.open, true) {
             Some(TitleButton::Close) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
             Some(TitleButton::Minimize) => self.minimize(ui.ctx()),
             None => {}
@@ -72,7 +87,29 @@ impl Player {
             top += EQUALIZER_HEIGHT;
         }
         self.songs(ui, pane, top);
+        if self.library.open {
+            self.show_library(ui, canvas.at(self.size.0, 0), self.size.1, true);
+            self.divider(ui, canvas);
+        }
         scrolling
+    }
+
+    /// Border between the player and the library, to change the width of both
+    fn divider(&mut self, ui: &mut Ui, canvas: Canvas) {
+        // The corner of the player is not that of the window, but it looks like it can be dragged
+        let areas = [(self.size.0 - 5, 20, 10, self.size.1 - 34), (self.size.0 - 20, self.size.1 - 14, 20, 14)];
+        let pointer = areas.into_iter().enumerate().find_map(|(i, (x, y, width, height))| {
+            let response = ui.interact(canvas.rect(x, y, width, height), Id::unique(("divider", i)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            response.interact_pointer_pos().filter(|_| response.dragged())
+        });
+        let Some(pointer) = pointer else { return };
+        let whole = self.size.0 + self.library.width;
+        let player = ((pointer.x - canvas.origin.x) / canvas.unit).round().max(0.0) as u32;
+        let player = player.clamp(SMALLEST.0, (whole - library::SMALLEST_WIDTH).max(SMALLEST.0));
+        if player == self.size.0 { return; }
+        (self.size.0, self.library.width) = (player, whole - player);
+        self.height_changed = Some(Instant::now());
     }
 
     /// Time, analyzer, title, volume and position
@@ -154,7 +191,7 @@ impl Player {
             x += width + 1;
             response
         };
-        if button(ui, "library", 38, Face::Text("Library")).clicked() { self.library.open = true; }
+        if button(ui, "library", 44, Face::Switch("Library", self.library.open)).clicked() { self.library.toggle(); }
         if button(ui, "shuffle", 38, Face::Text("Shuffle")).on_hover_text("Shuffle the queue").clicked() {
             self.selection.clear();
             self.send(UserAction::ShuffleQueue);
@@ -252,7 +289,7 @@ impl Player {
             x += 50;
             response
         });
-        if add.on_hover_text("Add from the library").clicked() { self.library.open = true; }
+        if add.on_hover_text("Add from the library").clicked() { self.library.open(); }
         self.song_menus(&remove, &select, &more);
     }
 }
@@ -267,6 +304,14 @@ mod tests {
         assert_eq!(valid_size(1, 1), SMALLEST);
         assert_eq!(valid_size(400, 500), (400, 500));
         assert_eq!(valid_size(u32::MAX, u32::MAX), (LARGEST, LARGEST));
+    }
+
+    #[test]
+    fn the_library_takes_the_changes_of_width() {
+        assert_eq!(split(350 + 340, 350), (350, 340));
+        assert_eq!(split(900, 350), (350, 550));
+        // Too narrow for both
+        assert_eq!(split(SMALLEST.0 + library::SMALLEST_WIDTH, 350), (SMALLEST.0, library::SMALLEST_WIDTH));
     }
 
     #[test]
