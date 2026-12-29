@@ -65,6 +65,8 @@ Type: files; Name: "{userdesktop}\Alquife.lnk"
 
 [Files]
 Source: "{#Root}\target\release\alquife.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Opens the window without a console
+Source: "{#Root}\target\release\alquife-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\icons\alquife.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
@@ -75,12 +77,12 @@ Source: "{tmp}\ffmpeg\{#FfmpegName}\bin\ffmpeg.exe"; DestDir: "{app}"; Tasks: ff
 Source: "{tmp}\ffmpeg\{#FfmpegName}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE-FFmpeg.txt"; Tasks: ffmpeg; Flags: external ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Alquife"; Filename: "{app}\alquife.exe"; Parameters: "gui"; IconFilename: "{app}\alquife.ico"
+Name: "{autoprograms}\Alquife"; Filename: "{app}\alquife-gui.exe"; IconFilename: "{app}\alquife.ico"
 Name: "{autoprograms}\Alquife (terminal)"; Filename: "{app}\alquife.exe"; IconFilename: "{app}\alquife.ico"
-Name: "{autodesktop}\Alquife"; Filename: "{app}\alquife.exe"; Parameters: "gui"; IconFilename: "{app}\alquife.ico"; Tasks: desktopicon
+Name: "{autodesktop}\Alquife"; Filename: "{app}\alquife-gui.exe"; IconFilename: "{app}\alquife.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\alquife.exe"; Parameters: "gui"; Description: "{cm:LaunchProgram,Alquife}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\alquife-gui.exe"; Description: "{cm:LaunchProgram,Alquife}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const

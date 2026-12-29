@@ -105,7 +105,7 @@ jobs:
           }
           New-Item -ItemType Directory -Path $stageDir | Out-Null
 
-          Copy-Item "target/release/alquife.exe" "$stageDir/alquife.exe"
+          Copy-Item "target/release/alquife.exe", "target/release/alquife-gui.exe" $stageDir
           Copy-Item "packaging/windows/install.bat" "$stageDir/install.bat"
           Copy-Item "packaging/windows/uninstall.bat" "$stageDir/uninstall.bat"
           Copy-Item "packaging/windows/INSTALL_GUIDE.md" "$stageDir/INSTALL_GUIDE.md"

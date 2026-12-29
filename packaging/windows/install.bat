@@ -46,7 +46,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-for %%F in (LICENSE THIRD-PARTY-LICENSES.txt) do (
+for %%F in (alquife-gui.exe LICENSE THIRD-PARTY-LICENSES.txt) do (
   if exist "%SCRIPT_DIR%%%F" copy /Y "%SCRIPT_DIR%%%F" "%INSTALL_DIR%\%%F" >nul
 )
 

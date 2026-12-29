@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:TEMP "alquife-uninstall-$PID"
 $app = Join-Path $root 'Alquife'
-$program = 'alquife.exe', 'alquife.ico', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'ffmpeg\bin\ffmpeg.exe'
+$program = 'alquife.exe', 'alquife-gui.exe', 'alquife.ico', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'ffmpeg\bin\ffmpeg.exe'
 $settings = 'config.toml', 'queue.json', 'themes\mine.toml', 'skins\mine.wsz', 'equalizer\mine.toml'
 
 function Uninstall([string[]]$answers) {

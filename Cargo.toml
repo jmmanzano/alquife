@@ -6,6 +6,7 @@ description = "A Subsonic music client for the terminal and the desktop, powered
 repository = "https://github.com/jmmanzano/alquife"
 license = "MIT"
 authors = ["alquife contributors"]
+default-run = "alquife"
 
 [dependencies]
 # Async runtime
@@ -75,7 +76,13 @@ zip = { version = "9", optional = true, default-features = false, features = ["d
 [features]
 default = ["gui"]
 # Without it only the terminal interface is built
-gui = ["dep:eframe", "dep:zip"]
+gui = ["dep:eframe", "dep:zip", "dep:ksni", "dep:tray-icon"]
+
+# Opens the window without a console on Windows
+[[bin]]
+name = "alquife-gui"
+path = "src/bin/alquife-gui.rs"
+required-features = ["gui"]
 
 [profile.release]
 lto = true
@@ -89,6 +96,12 @@ zbus = "5.14.0"
 mpris-server = "0.9.0"
 # Unix system calls (openpty, fcntl, etc.)
 libc = "0.2.183"
+# Icon in the system tray
+ksni = { version = "0.3", optional = true, default-features = false, features = ["async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.29", optional = true, default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
 
 
 [dev-dependencies]
