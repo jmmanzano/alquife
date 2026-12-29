@@ -16,6 +16,7 @@ anstyle-wincon 3.0.11 - MIT OR Apache-2.0 - https://crates.io/crates/anstyle-win
 anyhow 1.0.104 - MIT OR Apache-2.0 - https://crates.io/crates/anyhow/1.0.104
 approx 0.5.1 - Apache-2.0 - https://crates.io/crates/approx/0.5.1
 arboard 3.7.0 - MIT OR Apache-2.0 - https://crates.io/crates/arboard/3.7.0
+arc-swap 1.9.5 - MIT OR Apache-2.0 - https://crates.io/crates/arc-swap/1.9.5
 arrayvec 0.7.9 - MIT OR Apache-2.0 - https://crates.io/crates/arrayvec/0.7.9
 as-raw-xcb-connection 1.0.1 - MIT OR Apache-2.0 - https://crates.io/crates/as-raw-xcb-connection/1.0.1
 async-attributes 1.1.2 - MIT OR Apache-2.0 - https://crates.io/crates/async-attributes/1.1.2
@@ -82,6 +83,7 @@ cpufeatures 0.3.0 - MIT OR Apache-2.0 - https://crates.io/crates/cpufeatures/0.3
 crc32fast 1.5.1 - MIT OR Apache-2.0 - https://crates.io/crates/crc32fast/1.5.1
 critical-section 1.2.0 - MIT OR Apache-2.0 - https://crates.io/crates/critical-section/1.2.0
 crossbeam-channel 0.5.16 - MIT OR Apache-2.0 - https://crates.io/crates/crossbeam-channel/0.5.16
+crossbeam-queue 0.3.14 - MIT OR Apache-2.0 - https://crates.io/crates/crossbeam-queue/0.3.14
 crossbeam-utils 0.8.22 - MIT OR Apache-2.0 - https://crates.io/crates/crossbeam-utils/0.8.22
 crossterm 0.29.0 - MIT - https://crates.io/crates/crossterm/0.29.0
 crossterm_winapi 0.9.1 - MIT - https://crates.io/crates/crossterm_winapi/0.9.1
@@ -219,6 +221,8 @@ itertools 0.14.0 - MIT OR Apache-2.0 - https://crates.io/crates/itertools/0.14.0
 itertools 0.15.0 - MIT OR Apache-2.0 - https://crates.io/crates/itertools/0.15.0
 itoa 1.0.18 - MIT OR Apache-2.0 - https://crates.io/crates/itoa/1.0.18
 kasuari 0.4.12 - MIT OR Apache-2.0 - https://crates.io/crates/kasuari/0.4.12
+keyboard-types 0.8.3 - MIT OR Apache-2.0 - https://crates.io/crates/keyboard-types/0.8.3
+ksni 0.3.9 - Unlicense - https://crates.io/crates/ksni/0.3.9
 kurbo 0.13.2 - Apache-2.0 OR MIT - https://crates.io/crates/kurbo/0.13.2
 kv-log-macro 1.0.7 - MIT OR Apache-2.0 - https://crates.io/crates/kv-log-macro/1.0.7
 lab 0.11.0 - MIT - https://crates.io/crates/lab/0.11.0
@@ -251,6 +255,7 @@ miniz_oxide 0.8.9 - MIT OR Zlib OR Apache-2.0 - https://crates.io/crates/miniz_o
 mio 1.2.2 - MIT - https://crates.io/crates/mio/1.2.2
 moxcms 0.8.1 - BSD-3-Clause OR Apache-2.0 - https://crates.io/crates/moxcms/0.8.1
 mpris-server 0.9.0 - MPL-2.0 - https://crates.io/crates/mpris-server/0.9.0
+muda 0.22.3 - Apache-2.0 OR MIT - https://crates.io/crates/muda/0.22.3
 naga 30.0.2 - MIT OR Apache-2.0 - https://crates.io/crates/naga/30.0.2
 naga-types 30.0.2 - MIT OR Apache-2.0 - https://crates.io/crates/naga-types/30.0.2
 native-tls 0.2.18 - MIT OR Apache-2.0 - https://crates.io/crates/native-tls/0.2.18
@@ -283,6 +288,7 @@ parking 2.2.1 - Apache-2.0 OR MIT - https://crates.io/crates/parking/2.2.1
 parking_lot 0.12.5 - MIT OR Apache-2.0 - https://crates.io/crates/parking_lot/0.12.5
 parking_lot_core 0.9.12 - MIT OR Apache-2.0 - https://crates.io/crates/parking_lot_core/0.9.12
 parlance 0.1.2 - Apache-2.0 OR MIT - https://crates.io/crates/parlance/0.1.2
+pastey 0.2.4 - MIT OR Apache-2.0 - https://crates.io/crates/pastey/0.2.4
 peniko 0.6.1 - Apache-2.0 OR MIT - https://crates.io/crates/peniko/0.6.1
 percent-encoding 2.3.2 - MIT OR Apache-2.0 - https://crates.io/crates/percent-encoding/2.3.2
 pest 2.9.0 - MIT OR Apache-2.0 - https://crates.io/crates/pest/2.9.0
@@ -401,6 +407,7 @@ sync_wrapper 1.0.2 - Apache-2.0 - https://crates.io/crates/sync_wrapper/1.0.2
 synstructure 0.13.2 - MIT - https://crates.io/crates/synstructure/0.13.2
 sys-locale 0.3.2 - MIT OR Apache-2.0 - https://crates.io/crates/sys-locale/0.3.2
 tap 1.0.1 - MIT - https://crates.io/crates/tap/1.0.1
+task-local 0.1.1 - MIT OR Apache-2.0 - https://crates.io/crates/task-local/0.1.1
 tauri-winrt-notification 0.7.3 - MIT OR Apache-2.0 - https://crates.io/crates/tauri-winrt-notification/0.7.3
 tempfile 3.27.0 - MIT OR Apache-2.0 - https://crates.io/crates/tempfile/3.27.0
 termina 0.3.3 - MIT OR MPL-2.0 - https://crates.io/crates/termina/0.3.3
@@ -441,6 +448,7 @@ tracing-core 0.1.36 - MIT - https://crates.io/crates/tracing-core/0.1.36
 tracing-log 0.2.0 - MIT - https://crates.io/crates/tracing-log/0.2.0
 tracing-subscriber 0.3.23 - MIT - https://crates.io/crates/tracing-subscriber/0.3.23
 trait-variant 0.1.3 - MIT OR Apache-2.0 - https://crates.io/crates/trait-variant/0.1.3
+tray-icon 0.29.0 - MIT OR Apache-2.0 - https://crates.io/crates/tray-icon/0.29.0
 tree_magic_mini 3.2.2 - MIT - https://crates.io/crates/tree_magic_mini/3.2.2
 try-lock 0.2.5 - MIT - https://crates.io/crates/try-lock/0.2.5
 tui-tree-widget 0.24.1 - MIT - https://crates.io/crates/tui-tree-widget/0.24.1
@@ -659,6 +667,7 @@ minimal-lexical 0.2.1
 once_cell 1.21.4
 ordered-stream 0.2.0
 parking 2.2.1
+pastey 0.2.4
 pest 2.9.0
 pest_derive 2.9.0
 pest_generator 2.9.0
@@ -1131,6 +1140,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+arc-swap 1.9.5
+================================================================================
+
+Copyright (c) 2017 arc-swap developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 
 ================================================================================
 arrayvec 0.7.9
@@ -3440,6 +3479,7 @@ limitations under the License.
 
 ================================================================================
 crossbeam-channel 0.5.16
+crossbeam-queue 0.3.14
 crossbeam-utils 0.8.22
 ================================================================================
 
@@ -6442,6 +6482,59 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
+keyboard-types 0.8.3
+================================================================================
+
+Copyright (c) 2017 Pyfisch
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+================================================================================
+ksni 0.3.9
+================================================================================
+
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+
+================================================================================
 lab 0.11.0
 ================================================================================
 
@@ -7741,6 +7834,33 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
+
+================================================================================
+muda 0.22.3
+tray-icon 0.29.0
+================================================================================
+
+MIT License
+
+Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ================================================================================
 naga 30.0.2
@@ -10413,6 +10533,32 @@ tap 1.0.1
 MIT License
 
 Copyright (c) 2017 Elliot Linder <darfink@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+task-local 0.1.1
+================================================================================
+
+MIT License
+
+Copyright (c) 2025 Bugen Zhao
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

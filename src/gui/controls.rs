@@ -81,7 +81,7 @@ impl Pane<'_> {
     /// Frame of the whole window, which is moved by its title, resized by its corner
     /// and minimized by itself.
     /// Returns whether the close button was pressed.
-    pub fn window(&self, ui: &mut Ui, id: &str, title: &str, (width, height): (u32, u32)) -> bool {
+    pub fn window(&self, ui: &mut Ui, id: &str, title: &str, (width, height): (u32, u32)) -> Option<TitleButton> {
         let canvas = self.canvas;
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
         ui.painter().rect_filled(ui.max_rect(), 0.0, color(self.colors.window_bg));
@@ -100,11 +100,11 @@ impl Pane<'_> {
         let minimize = ui.interact(canvas.rect(width - 21, 3, 9, 9), Id::unique((id, "minimize")), Sense::click());
         let row = if minimize.is_pointer_button_down_on() { 9 } else { 0 };
         self.paint(ui, [Blit { sheet: Sheet::TitleBar, src: (9, row), size: (9, 9), dst: (width - 21, 3) }]);
-        if minimize.on_hover_text("Minimize").clicked() { ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)); }
+        let minimized = minimize.on_hover_text("Minimize").clicked();
         let grip = ui.interact(canvas.rect(width - 20, height - 14, 20, 14), Id::unique((id, "resize")), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
         if grip.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)); }
-        close.clicked()
+        if close.clicked() { Some(TitleButton::Close) } else { minimized.then_some(TitleButton::Minimize) }
     }
 
     pub fn sunken(&self, ui: &Ui, (x, y, width, height): Area) {
@@ -261,6 +261,10 @@ fn paint_icon(ui: &Ui, canvas: Canvas, icon: Icon, fill: Color32) {
         ui.painter().rect_filled(canvas.rect(column, row, 1, height), 0.0, fill);
     }
 }
+
+/// Buttons in the title bar of a window
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TitleButton { Minimize, Close }
 
 /// What a button shows
 #[derive(Clone, Copy)]

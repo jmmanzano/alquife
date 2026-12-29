@@ -40,7 +40,7 @@ if exist "%INSTALL_DIR%\alquife.exe" (
   echo Error: could not remove alquife.exe. Close Alquife and run this again.
   exit /b 1
 )
-for %%F in (alquife.ico LICENSE THIRD-PARTY-LICENSES.txt) do (
+for %%F in (alquife-gui.exe alquife.ico LICENSE THIRD-PARTY-LICENSES.txt) do (
   if exist "%INSTALL_DIR%\%%F" del /F /Q "%INSTALL_DIR%\%%F"
 )
 if exist "%INSTALL_DIR%\ffmpeg" rmdir /S /Q "%INSTALL_DIR%\ffmpeg"

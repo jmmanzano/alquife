@@ -6,6 +6,7 @@ mod modern;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,8 @@ use tracing::warn;
 
 use super::layout::{self, Blit, EqualizerPanel, MainPanel, Playing, EQ_SLIDER_X, PANEL_HEIGHT, PANEL_WIDTH};
 use super::controls::{self, Look, ROW_HEIGHT};
-use super::library::Library;
+use super::library::{library_viewport, Library};
+use super::tray::{Request, Requests, Tray};
 use super::skin::{Sheet, Skin};
 use super::spectrum::{Spectrum, LEVELS};
 use super::sprites::{Canvas, Sprites};
@@ -184,6 +186,15 @@ pub struct Player {
     started: Instant,
     last_frame: Instant,
     library: Library,
+
+    runtime: tokio::runtime::Handle,
+    requests: Requests,
+    requested: Receiver<Request>,
+    tray: Option<Tray>,
+    /// The window is in the system tray
+    hidden: bool,
+    /// Where the window was, to open it again there. Wayland does not tell.
+    pub position: Option<egui::Pos2>,
 }
 
 impl Player {
@@ -192,7 +203,9 @@ impl Player {
         actions: UnboundedSender<UserAction>,
         tap: Arc<SampleTap>,
         skin_file: Option<PathBuf>,
+        runtime: tokio::runtime::Handle,
     ) -> Self {
+        let (sender, requested) = std::sync::mpsc::channel();
         let config = state.blocking_read().config.clone();
         let store = crate::config::paths::skins_dir().map(Store::new);
         let unit = if (0.25..=16.0).contains(&config.gui_unit) { config.gui_unit } else { config.gui_scale.clamp(2, 4) as f32 };
@@ -226,6 +239,12 @@ impl Player {
             started: Instant::now(),
             last_frame: Instant::now(),
             library: Library::new(&config),
+            runtime,
+            requests: Requests { sender, context: Arc::default() },
+            requested,
+            tray: None,
+            hidden: false,
+            position: None,
             state,
             actions,
             tap,
@@ -255,11 +274,59 @@ impl Player {
         self.window.opened();
         self.library.reopened();
         self.load_textures(ctx);
+        if let Ok(mut context) = self.requests.context.lock() { *context = Some(ctx.clone()); }
+        // Not before: on Windows it would decide the scale of the whole program
+        if self.tray.is_none() {
+            self.tray = Some(Tray::new(self.requests.clone(), self.actions.downgrade(), &self.runtime));
+        }
     }
 
-    /// The window has been closed only to open it again with another size
-    pub fn wants_new_window(&self) -> bool {
-        self.window.reopen
+    /// To talk to the window from other threads
+    pub fn requests(&self) -> Requests {
+        self.requests.clone()
+    }
+
+    /// Whether the window has been closed only to open it again: with another size, or when the
+    /// user asks for it if it is in the tray
+    pub fn wants_new_window(&mut self) -> bool {
+        if self.window.reopen { return true; }
+        // Windows hides the window without closing it
+        if !self.hidden || cfg!(windows) { return false; }
+        self.hidden = false;
+        !matches!(self.requested.recv(), Ok(Request::Quit) | Err(_))
+    }
+
+    /// Send the window to the system tray, or minimize it if there is none
+    fn minimize(&mut self, ctx: &egui::Context) {
+        if !self.tray.as_ref().is_some_and(Tray::is_available) {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            return;
+        }
+        self.hidden = true;
+        self.library.reopened();
+        // Wayland cannot hide a window
+        ctx.send_viewport_cmd(if cfg!(windows) { ViewportCommand::Visible(false) } else { ViewportCommand::Close });
+    }
+
+    fn attend(&mut self, ctx: &egui::Context, request: Request) {
+        match request {
+            Request::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Request::TrayLost if !self.hidden => {}
+            Request::Show | Request::TrayLost if cfg!(windows) => {
+                self.hidden = false;
+                for command in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] {
+                    ctx.send_viewport_cmd(command);
+                }
+            }
+            Request::Show | Request::TrayLost => {
+                // On Wayland only a new window can come to the front
+                let focused = ctx.input(|i| i.viewport().focused == Some(true));
+                if self.hidden || !focused {
+                    self.hidden = false;
+                    self.window.reopen_now(ctx);
+                }
+            }
+        }
     }
 
     fn send(&self, action: UserAction) {
@@ -407,7 +474,7 @@ impl Player {
         let menu = self.button(ui, canvas, "menu", (6, 3, 9, 9), Some((Sheet::TitleBar, 0, 9)));
         self.main_menu(&menu);
         if self.button(ui, canvas, "minimize", (244, 3, 9, 9), Some((Sheet::TitleBar, 9, 9))).clicked() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+            self.minimize(ui.ctx());
         }
         if self.button(ui, canvas, "scale", (254, 3, 9, 9), Some((Sheet::TitleBar, 9, 18))).on_hover_text("Change size").clicked() {
             self.next_scale();
@@ -782,7 +849,7 @@ impl Player {
                 self.change(ConfigChange::Notifications(!self.view.notifications));
             }
             ui.separator();
-            if ui.button("Minimize").clicked() { ctx.send_viewport_cmd(ViewportCommand::Minimized(true)); }
+            if ui.button("Minimize").clicked() { self.minimize(&ctx); }
             if ui.button("Quit").clicked() { ctx.send_viewport_cmd(ViewportCommand::Close); }
         }));
     }
@@ -890,6 +957,10 @@ impl Player {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
+        while let Ok(request) = self.requested.try_recv() { self.attend(&ctx, request); }
+        if self.hidden { return; }
+        let position = ctx.input(|i| i.viewport().outer_rect.filter(|_| i.viewport().minimized != Some(true)));
+        if let Some(area) = position { self.position = Some(area.min); }
         self.install_dropped(&ctx);
         self.update_view();
 
@@ -900,7 +971,14 @@ impl Player {
 
         if self.sprites.is_empty() { self.load_textures(&ctx); }
         let canvas = if self.shows_classic() { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
-        self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin: &self.skin, unit: self.window.unit });
+        let minimize_library = self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin: &self.skin, unit: self.window.unit });
+        if minimize_library {
+            if self.tray.as_ref().is_some_and(Tray::is_available) {
+                self.minimize(&ctx);
+            } else {
+                ctx.send_viewport_cmd_to(library_viewport(), ViewportCommand::Minimized(true));
+            }
+        }
         self.keyboard(ui);
         let scrolling = if self.shows_classic() { self.classic_window(ui, canvas) } else { self.modern_window(ui, canvas) };
         if let Some(problem) = self.problem.clone() {

@@ -61,7 +61,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: alquife-dev-windows-x86_64
-          path: target/release/alquife.exe
+          path: |
+            target/release/alquife.exe
+            target/release/alquife-gui.exe
           if-no-files-found: error
 
   linux:

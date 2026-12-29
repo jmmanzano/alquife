@@ -19,6 +19,8 @@ pub enum UserAction {
     /// Resume, restart or start the queue, like the Winamp play button
     Play,
     TogglePause,
+    /// Pause, or do the same as the play button
+    PlayPause,
     /// Stop and keep the queue
     Stop,
     Next,
@@ -106,6 +108,10 @@ impl App {
     async fn handle_action(&mut self, action: UserAction) {
         match action {
             UserAction::Play => self.play_button().await,
+            UserAction::PlayPause => {
+                let playing = self.state.read().await.now_playing.state == PlaybackState::Playing;
+                if playing { let _ = self.toggle_pause().await; } else { self.play_button().await; }
+            }
             UserAction::TogglePause => { let _ = self.toggle_pause().await; }
             UserAction::Stop => {
                 self.play_request += 1;

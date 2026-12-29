@@ -22,6 +22,8 @@ mod updater;
 
 use clap::Parser;
 use std::fs::{self, File};
+#[cfg(feature = "gui")]
+use std::io::IsTerminal;
 use std::io::Write;
 use std::path::PathBuf;
 use tracing::{info, warn};
@@ -128,15 +130,59 @@ fn init_logging(verbose: bool) -> Option<tracing_appender::non_blocking::WorkerG
     Some(guard)
 }
 
+/// Set when alquife has a console that nobody can see. Same name as in alquife-gui.rs.
+#[cfg(feature = "gui")]
+const NO_CONSOLE: &str = "ALQUIFE_NO_CONSOLE";
+
+/// Windows opens a console for this program when it is not started from one. The graphical
+/// interface does not want it: start again without it. Returns whether another copy has started.
+#[cfg(all(windows, feature = "gui"))]
+fn restarted_without_console() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows_sys::Win32::System::{Console::GetConsoleProcessList, Threading::CREATE_NO_WINDOW};
+
+    if std::env::var_os(NO_CONSOLE).is_some() { return false; }
+    let mut processes = [0; 2];
+    // With more than one process, it is the console of a terminal
+    if unsafe { GetConsoleProcessList(processes.as_mut_ptr(), 2) } != 1 { return false; }
+    let Ok(program) = std::env::current_exe() else { return false };
+    // FFmpeg inherits the invisible console; without any, each song would open a new one
+    Command::new(program).args(std::env::args_os().skip(1)).env(NO_CONSOLE, "1").creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+}
+
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    #[cfg(feature = "gui")]
+    if matches!(args.command, Some(Command::Gui { .. })) {
+        #[cfg(windows)]
+        if restarted_without_console() { return Ok(()); }
+        let result = run(args);
+        if let Err(e) = &result {
+            // Opened from a menu, the error would not be seen
+            if std::env::var_os(NO_CONSOLE).is_some() || !std::io::stderr().is_terminal() {
+                let _ = notify_rust::Notification::new().appname("Alquife").summary("Alquife").body(&e.to_string()).show();
+            }
+        }
+        return result;
+    }
+    run(args)
+}
+
+fn run(args: Args) -> anyhow::Result<()> {
     if args.licenses {
         // Ignoring errors: the reader may close the pipe, as in "alquife --licenses | head"
         let _ = std::io::stdout().write_all(LICENSES.as_bytes());
         return Ok(());
     }
     // Before opening the log, which belongs to the copy that is running
-    let _lock = lock_session().map_err(anyhow::Error::msg)?;
+    let _lock = match lock_session() {
+        Ok(lock) => lock,
+        #[cfg(feature = "gui")]
+        Err(_) if matches!(args.command, Some(Command::Gui { .. })) && gui::show_other_copy() => return Ok(()),
+        Err(message) => return Err(anyhow::Error::msg(message)),
+    };
 
     // Initialize file-based logging (keep guard alive for duration of program)
     let _log_guard = init_logging(args.verbose);

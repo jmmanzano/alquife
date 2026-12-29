@@ -67,7 +67,7 @@ There is also a zip for a manual installation:
 1. Download `alquife-windows-x86_64.zip` from [Releases](https://github.com/jmmanzano/alquife/releases)
 2. Extract the zip
 3. Run `install.bat` (downloads and installs FFmpeg if needed)
-4. Launch Alquife from Start Menu or Desktop. These shortcuts open the terminal interface; for the window, run `alquife gui`
+4. Launch Alquife from Start Menu or Desktop. These shortcuts open the terminal interface; for the window, run `alquife gui`, or `alquife-gui.exe` to open it without a terminal
 
 The [installation guide](packaging/windows/INSTALL_GUIDE.md) (in Spanish) has the details, including how to uninstall.
 
@@ -123,7 +123,7 @@ Only one copy of Alquife can be open at a time, because the terminal and the win
 - **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the skin of Alquife, or from the one of Winamp 2.91 if you add it with the name `base-2.91.wsz`. Modern `.wal` skins are not supported.
 - **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. It needs a classic skin, because the one of Alquife does not have them. To go back, open the menu in their top left corner.
 - **Size**: drag the bottom right corner. The menu also makes everything bigger, from 1x to 4x. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
-- **Minimize**: the button next to the close button. The music keeps playing.
+- **System tray**: the minimize button sends the window there, and the music keeps playing. Click the icon, or open Alquife again, to bring it back. Its menu also changes the song and quits. On desktops without a system tray, such as GNOME without extensions, the window is minimized.
 - **Library, radios, server and sound output**: press **Library** or `L`.
 - **Internet radio**: in the library, search stations by name, country or genre in [Radio Browser](https://www.radio-browser.info), play them, or add them to your server.
 - **Equalizer**: moving a slider saves the result in a preset called `Custom`; your other presets are not modified. The sliders cover ±20 dB and Alquife's own bands: place the pointer over one to see its real frequency.

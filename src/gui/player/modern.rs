@@ -2,7 +2,7 @@
 //! colors that Winamp skins have for its media library, and texts that can be read.
 
 use super::*;
-use crate::gui::controls::{color, font, Face, Icon, Pane, BUTTON_HEIGHT, SCROLL_WIDTH};
+use crate::gui::controls::{TitleButton, color, font, Face, Icon, Pane, BUTTON_HEIGHT, SCROLL_WIDTH};
 
 const TITLE: &str = "Alquife";
 const DEFAULT_SIZE: (u32, u32) = (350, 350);
@@ -59,7 +59,11 @@ impl Player {
         let (skin, sprites) = (self.skin.clone(), self.sprites.clone());
         let look = Look { sprites: &sprites, skin: &skin, unit: canvas.unit };
         let pane = Pane { canvas, look, colors: &skin.window };
-        if pane.window(ui, "player", TITLE, self.size) { ui.ctx().send_viewport_cmd(ViewportCommand::Close); }
+        match pane.window(ui, "player", TITLE, self.size) {
+            Some(TitleButton::Close) => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            Some(TitleButton::Minimize) => self.minimize(ui.ctx()),
+            None => {}
+        }
         let scrolling = self.display(ui, pane);
         self.transport(ui, pane);
         let mut top = TOP;
