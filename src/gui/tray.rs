@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tokio::sync::mpsc::WeakUnboundedSender;
@@ -15,6 +15,8 @@ use crate::app::UserAction;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
     Show,
+    /// Hide the window, or show it if it is hidden
+    Toggle,
     /// There is no icon any more to bring the window back
     TrayLost,
     Quit,
@@ -42,11 +44,11 @@ impl Requests {
 const TITLE: &str = "Alquife";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Item { Show, Previous, PlayPause, Next, Quit }
+enum Item { Toggle, Previous, PlayPause, Next, Quit }
 
 /// The lines separate the groups
 const MENU: [&[(Item, &str)]; 3] = [
-    &[(Item::Show, "Show Alquife")],
+    &[(Item::Toggle, "Show / Hide")],
     &[(Item::Previous, "Previous"), (Item::PlayPause, "Play / Pause"), (Item::Next, "Next")],
     &[(Item::Quit, "Quit")],
 ];
@@ -56,12 +58,21 @@ struct Commands {
     requests: Requests,
     /// The engine ends when the window drops its sender, so this must not keep the channel open
     actions: WeakUnboundedSender<UserAction>,
+    last_toggle: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Commands {
+    /// A double click must not undo what the first one did
+    fn toggle(&self) {
+        let Ok(mut last) = self.last_toggle.lock() else { return };
+        if last.is_some_and(|last| last.elapsed() < Duration::from_millis(500)) { return; }
+        *last = Some(Instant::now());
+        self.requests.send(Request::Toggle);
+    }
+
     fn run(&self, item: Item) {
         let action = match item {
-            Item::Show => return self.requests.send(Request::Show),
+            Item::Toggle => return self.toggle(),
             Item::Quit => return self.requests.send(Request::Quit),
             Item::Previous => UserAction::Previous,
             Item::PlayPause => UserAction::PlayPause,
@@ -105,7 +116,7 @@ mod linux {
         fn id(&self) -> String { "alquife".into() }
         fn title(&self) -> String { TITLE.into() }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> { self.pixels.clone() }
-        fn activate(&mut self, _x: i32, _y: i32) { self.commands.run(Item::Show); }
+        fn activate(&mut self, _x: i32, _y: i32) { self.commands.run(Item::Toggle); }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             let mut menu = Vec::new();
@@ -137,7 +148,7 @@ mod linux {
                 for pixel in data.chunks_exact_mut(4) { pixel.rotate_right(1); }
                 ksni::Icon { width: side as i32, height: side as i32, data }
             });
-            let icon = Icon { commands: Commands { requests, actions }, available: available.clone(), pixels: pixels.into_iter().collect() };
+            let icon = Icon { commands: Commands { requests, actions, last_toggle: Arc::default() }, available: available.clone(), pixels: pixels.into_iter().collect() };
             let shown = available.clone();
             runtime.spawn(async move {
                 match icon.spawn().await {
@@ -158,7 +169,7 @@ mod linux {
 impl Tray {
     /// It must be created in the thread of the window, once it is ready to receive messages
     pub fn new(requests: Requests, actions: WeakUnboundedSender<UserAction>, _runtime: &tokio::runtime::Handle) -> Self {
-        let created = Self::create(Commands { requests, actions });
+        let created = Self::create(Commands { requests, actions, last_toggle: Arc::default() });
         if let Err(e) = &created { warn!("No icon in the system tray: {e}"); }
         Self { available: Arc::new(AtomicBool::new(created.is_ok())), _icon: created.ok() }
     }
@@ -188,7 +199,7 @@ impl Tray {
         let clicked = commands.clone();
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                clicked.run(Item::Show);
+                clicked.run(Item::Toggle);
             }
         }));
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
