@@ -123,8 +123,8 @@ Only one copy of Alquife can be open at a time, because the terminal and the win
 - **Other skins**: press **Menu** and choose **Add skins** to open the skins folder (`~/.config/alquife/skins` on Linux). Copy any classic `.wsz` skin there and pick it in the same menu. Skins without images for the media library window keep their own colors and borrow the missing pieces from the skin of Alquife, or from the one of Winamp 2.91 if you add it with the name `base-2.91.wsz`. Modern `.wal` skins are not supported.
 - **Classic Winamp panels**: this option of the menu shows the three original panels of Winamp 2 instead. It needs a classic skin, because the one of Alquife does not have them. To go back, open the menu in their top left corner.
 - **Size**: drag the bottom right corner. The menu also makes everything bigger, from 1x to 4x. Some Wayland desktops, such as COSMIC, do not let programs change their own size: there the window closes and opens again with the new one.
-- **System tray**: the minimize button sends the window there, and the music keeps playing. Click the icon, or open Alquife again, to bring it back. Its menu also changes the song and quits. On desktops without a system tray, such as GNOME without extensions, the window is minimized.
-- **Library, radios, server and sound output**: press **Library** or `L`.
+- **System tray**: the minimize button sends the window there, and the music keeps playing. Click the icon to hide or show the window; opening Alquife again also shows it. Its menu also changes the song and quits. On desktops without a system tray, such as GNOME without extensions, the window is minimized.
+- **Library, radios, server and sound output**: press **Library** or `L` to open or close it at the right of the player, in the same window. Drag the border between both to share out the width (with classic panels it is fixed). After a click in the library, the arrow keys and `Enter` are for its list.
 - **Internet radio**: in the library, search stations by name, country or genre in [Radio Browser](https://www.radio-browser.info), play them, or add them to your server.
 - **Equalizer**: moving a slider saves the result in a preset called `Custom`; your other presets are not modified. The sliders cover ±20 dB and Alquife's own bands: place the pointer over one to see its real frequency.
 
@@ -135,7 +135,7 @@ Only one copy of Alquife can be open at a time, because the terminal and the win
 | `←/→` | Seek ±5s |
 | `Enter` / `Del` | Play / remove the selected songs |
 | `Ctrl+A` | Select the whole playlist |
-| `L` | Library |
+| `L` | Open or close the library |
 
 To build Alquife without the window, use `cargo build --release --no-default-features`.
 

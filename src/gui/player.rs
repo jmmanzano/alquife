@@ -16,14 +16,14 @@ use tracing::warn;
 
 use super::layout::{self, Blit, EqualizerPanel, MainPanel, Playing, EQ_SLIDER_X, PANEL_HEIGHT, PANEL_WIDTH};
 use super::controls::{self, Look, ROW_HEIGHT};
-use super::library::{library_viewport, Library};
+use super::library::{self, Library};
 use super::tray::{Request, Requests, Tray};
 use super::skin::{Sheet, Skin};
 use super::spectrum::{Spectrum, LEVELS};
 use super::sprites::{Canvas, Sprites};
 use super::own_skin;
 use super::store::{self, Store, BASE_SKIN};
-use super::window::{valid_playlist_height, window_size, WindowSize};
+use super::window::{valid_playlist_height, Panels, WindowSize};
 use crate::app::{format_duration, AppState, ConfigChange, PlaybackState, SharedState, UserAction};
 use crate::audio::tap::SampleTap;
 use crate::config::equalizer::EQ_BANDS_HZ;
@@ -186,6 +186,8 @@ pub struct Player {
     started: Instant,
     last_frame: Instant,
     library: Library,
+    /// The window has the size for the library
+    library_shown: bool,
 
     runtime: tokio::runtime::Handle,
     requests: Requests,
@@ -239,6 +241,7 @@ impl Player {
             started: Instant::now(),
             last_frame: Instant::now(),
             library: Library::new(&config),
+            library_shown: false,
             runtime,
             requests: Requests { sender, context: Arc::default() },
             requested,
@@ -263,16 +266,25 @@ impl Player {
     /// Size to open the window with
     pub fn initial_size(&self) -> egui::Vec2 {
         if !self.shows_classic() {
-            let (width, height) = self.window.fitting(self.size, modern::SMALLEST);
+            let [whole, smallest] = self.whole_size();
+            let (width, height) = self.window.fitting(whole, smallest);
             return vec2(width as f32, height as f32) * self.window.unit;
         }
-        window_size(self.show_equalizer, self.show_playlist.then_some(self.playlist_height), self.window.unit)
+        self.panels().size(self.window.unit)
+    }
+
+    fn panels(&self) -> Panels {
+        Panels {
+            equalizer: self.show_equalizer,
+            playlist: self.show_playlist.then_some(self.playlist_height),
+            library: if self.library.open { self.library.width } else { 0 },
+        }
     }
 
     /// A window has just been opened to draw the player
     pub fn attach(&mut self, ctx: &egui::Context) {
         self.window.opened();
-        self.library.reopened();
+        self.library_shown = self.library.open;
         self.load_textures(ctx);
         if let Ok(mut context) = self.requests.context.lock() { *context = Some(ctx.clone()); }
         // Not before: on Windows it would decide the scale of the whole program
@@ -303,7 +315,6 @@ impl Player {
             return;
         }
         self.hidden = true;
-        self.library.reopened();
         // Wayland cannot hide a window
         ctx.send_viewport_cmd(if cfg!(windows) { ViewportCommand::Visible(false) } else { ViewportCommand::Close });
     }
@@ -312,13 +323,15 @@ impl Player {
         match request {
             Request::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Request::TrayLost if !self.hidden => {}
-            Request::Show | Request::TrayLost if cfg!(windows) => {
+            // Minimized from the taskbar, it is not in sight either
+            Request::Toggle if !self.hidden && !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) => self.minimize(ctx),
+            Request::Show | Request::Toggle | Request::TrayLost if cfg!(windows) => {
                 self.hidden = false;
                 for command in [ViewportCommand::Visible(true), ViewportCommand::Minimized(false), ViewportCommand::Focus] {
                     ctx.send_viewport_cmd(command);
                 }
             }
-            Request::Show | Request::TrayLost => {
+            Request::Show | Request::Toggle | Request::TrayLost => {
                 // On Wayland only a new window can come to the front
                 let focused = ctx.input(|i| i.viewport().focused == Some(true));
                 if self.hidden || !focused {
@@ -494,7 +507,7 @@ impl Player {
             }
         }
         if self.button(ui, canvas, "eject", (136, 89, 22, 16), Some((Sheet::CButtons, 114, 16))).on_hover_text("Library").clicked() {
-            self.library.open = true;
+            self.library.open();
         }
         if self.button(ui, canvas, "shuffle", (164, 89, 46, 15), Some((Sheet::ShufRep, 28, 15))).on_hover_text("Shuffle the queue").clicked() {
             self.selection.clear();
@@ -732,7 +745,7 @@ impl Player {
                 self.send(action);
             }
         }
-        if self.button(ui, canvas, "pl eject", (178, bottom + 22, 10, 10), None).clicked() { self.library.open = true; }
+        if self.button(ui, canvas, "pl eject", (178, bottom + 22, 10, 10), None).clicked() { self.library.open(); }
 
         self.title_bar(ui, canvas, "pl title");
         if self.button(ui, canvas, "pl close", (264, 3, 9, 9), Some((Sheet::PlEdit, 52, 42))).clicked() { self.toggle_playlist(); }
@@ -771,10 +784,10 @@ impl Player {
         let menu = |x: u32, name: &str| self.button(ui, canvas, name, (x, y, 22, 18), None);
         let add = menu(14, "add").on_hover_text("Add from the library");
         let (remove, select, misc, list) = (menu(43, "rem"), menu(72, "sel"), menu(101, "misc"), menu(231, "list"));
-        if add.clicked() { self.library.open = true; }
+        if add.clicked() { self.library.open(); }
         self.song_menus(&remove, &select, &misc);
         egui::Popup::menu(&list).show(|ui| {
-            if ui.button("Open library").clicked() { self.library.open = true; }
+            if ui.button("Open library").clicked() { self.library.open(); }
         });
     }
 
@@ -812,7 +825,7 @@ impl Player {
     fn main_menu(&mut self, button: &egui::Response) {
         let ctx = button.ctx.clone();
         egui::Popup::menu(button).show(|ui| scroll_menu(ui, |ui| {
-            if ui.button("Library and server…").clicked() { self.library.open = true; }
+            if ui.button("Library and server…").clicked() { self.library.open(); }
             ui.separator();
             ui.label("Skin");
             let skins = self.store.as_ref().map(Store::list).unwrap_or_default();
@@ -888,7 +901,9 @@ impl Player {
 
     fn fit_window(&mut self, ctx: &egui::Context, area: Rect) -> Canvas {
         let height = self.playlist_height;
-        let unit = self.window.update(ctx, self.scale, self.show_equalizer, self.show_playlist.then_some(&mut self.playlist_height));
+        let mut panels = self.panels();
+        let unit = self.window.update(ctx, self.scale, &mut panels);
+        if let Some(height) = panels.playlist { self.playlist_height = height; }
         if self.playlist_height != height { self.height_changed = Some(Instant::now()); }
         if let Some(changed) = self.height_changed {
             if changed.elapsed() > Duration::from_millis(500) {
@@ -900,7 +915,7 @@ impl Player {
         }
         self.save_unit();
         // In the middle when the system gives more room than needed
-        let used = window_size(self.show_equalizer, self.show_playlist.then_some(self.playlist_height), unit);
+        let used = panels.size(unit);
         let screen = ctx.pixels_per_point();
         let margin = ((area.size() - used).max(egui::Vec2::ZERO) / 2.0 * screen).floor() / screen;
         Canvas { origin: area.min + margin, unit }
@@ -912,11 +927,14 @@ impl Player {
         for (key, action) in [
             (Key::Z, UserAction::Previous), (Key::X, UserAction::Play), (Key::C, UserAction::TogglePause),
             (Key::V, UserAction::Stop), (Key::B, UserAction::Next), (Key::Space, UserAction::TogglePause),
-            (Key::ArrowUp, UserAction::SetVolume((self.view.volume + 5).min(100))),
-            (Key::ArrowDown, UserAction::SetVolume((self.view.volume - 5).max(0))),
         ] {
             if pressed(key) { self.send(action); }
         }
+        if pressed(Key::L) { self.library.toggle(); }
+        // The rest of the keys are for the list of the library
+        if self.library.open && self.library.focused { return; }
+        if pressed(Key::ArrowUp) { self.send(UserAction::SetVolume((self.view.volume + 5).min(100))); }
+        if pressed(Key::ArrowDown) { self.send(UserAction::SetVolume((self.view.volume - 5).max(0))); }
         if self.view.duration > 0.0 {
             if pressed(Key::ArrowLeft) { self.send(UserAction::Seek((self.view.seconds - 5.0).max(0.0))); }
             if pressed(Key::ArrowRight) { self.send(UserAction::Seek((self.view.seconds + 5.0).min(self.view.duration))); }
@@ -925,7 +943,6 @@ impl Player {
         if pressed(Key::Enter) {
             if let Some(index) = self.selection.first() { self.send(UserAction::PlayPosition(*index)); }
         }
-        if pressed(Key::L) { self.library.open = true; }
         if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
             self.selection = (0..self.view.queue_len).collect();
         }
@@ -970,15 +987,15 @@ impl Player {
         self.spectrum.update(playing.then_some(&*self.tap), elapsed);
 
         if self.sprites.is_empty() { self.load_textures(&ctx); }
-        let canvas = if self.shows_classic() { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
-        let minimize_library = self.library.show(&ctx, &self.state, &self.actions, Look { sprites: &self.sprites, skin: &self.skin, unit: self.window.unit });
-        if minimize_library {
-            if self.tray.as_ref().is_some_and(Tray::is_available) {
-                self.minimize(&ctx);
-            } else {
-                ctx.send_viewport_cmd_to(library_viewport(), ViewportCommand::Minimized(true));
+        if self.library.open != self.library_shown {
+            self.library_shown = self.library.open;
+            self.window.may_reopen = true;
+            if !self.shows_classic() {
+                let [whole, smallest] = self.whole_size();
+                self.window.resize_free(&ctx, smallest, whole);
             }
         }
+        let canvas = if self.shows_classic() { self.fit_window(&ctx, ui.max_rect()) } else { self.free_window(&ctx, ui.max_rect()) };
         self.keyboard(ui);
         let scrolling = if self.shows_classic() { self.classic_window(ui, canvas) } else { self.modern_window(ui, canvas) };
         if let Some(problem) = self.problem.clone() {
@@ -1008,7 +1025,21 @@ impl Player {
             let top = if equalizer { 2 * PANEL_HEIGHT } else { PANEL_HEIGHT };
             self.playlist_window(ui, canvas.below(top), focused);
         }
+        if self.library.open {
+            let panels = self.panels();
+            let below = panels.height() - if playlist { panels.height() } else if equalizer { 2 * PANEL_HEIGHT } else { PANEL_HEIGHT };
+            if below > 0 {
+                let color = controls::color(self.skin.window.window_bg);
+                ui.painter().rect_filled(canvas.rect(0, panels.height() - below, PANEL_WIDTH, below), 0.0, color);
+            }
+            self.show_library(ui, canvas.at(PANEL_WIDTH, 0), panels.height(), playlist);
+        }
         self.view.title.chars().count() > TITLE_COLUMNS
+    }
+
+    fn show_library(&mut self, ui: &mut Ui, canvas: Canvas, height: u32, corner: bool) {
+        let look = Look { sprites: &self.sprites, skin: &self.skin };
+        self.library.show(ui, canvas, height, corner, &self.state, &self.actions, look);
     }
 }
 

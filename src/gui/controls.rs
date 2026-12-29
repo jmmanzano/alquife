@@ -18,7 +18,6 @@ const HANDLE_LENGTH: u32 = 28;
 pub struct Look<'a> {
     pub sprites: &'a Sprites,
     pub skin: &'a Skin,
-    pub unit: f32,
 }
 
 pub fn color([r, g, b]: Rgb) -> Color32 {
@@ -66,6 +65,8 @@ pub fn font(canvas: Canvas) -> FontId {
 /// Controls of the window, drawn with the skin
 #[derive(Clone, Copy)]
 pub struct Pane<'a> {
+    /// Tells apart the controls with the same name in different panels
+    pub id: &'static str,
     pub canvas: Canvas,
     pub look: Look<'a>,
     pub colors: &'a WindowStyle,
@@ -78,13 +79,14 @@ impl Pane<'_> {
         self.look.sprites.paint(ui, self.canvas, blits);
     }
 
-    /// Frame of the whole window, which is moved by its title, resized by its corner
-    /// and minimized by itself.
-    /// Returns whether the close button was pressed.
-    pub fn window(&self, ui: &mut Ui, id: &str, title: &str, (width, height): (u32, u32)) -> Option<TitleButton> {
+    /// Frame of a panel, whose title moves the window. `corner` is whether its corner is the one
+    /// of the window, to resize it, and `minimize` whether it has that button.
+    /// Returns the button pressed.
+    pub fn window(&self, ui: &mut Ui, title: &str, (width, height): (u32, u32), corner: bool, minimize: bool) -> Option<TitleButton> {
+        let id = self.id;
         let canvas = self.canvas;
         let focused = ui.input(|i| i.viewport().focused.unwrap_or(true));
-        ui.painter().rect_filled(ui.max_rect(), 0.0, color(self.colors.window_bg));
+        ui.painter().rect_filled(canvas.rect(0, 0, width, height), 0.0, color(self.colors.window_bg));
         self.paint(ui, layout::window_frame(focused, (width, height), title, &self.look.skin.letters));
         if self.look.skin.letters.is_empty() {
             let center = canvas.rect(0, 0, width, 14).center();
@@ -96,15 +98,18 @@ impl Pane<'_> {
         if close.is_pointer_button_down_on() {
             self.paint(ui, [Blit { sheet: Sheet::Gen, src: (148, 42), size: (9, 9), dst: (width - 11, 3) }]);
         }
+        if close.clicked() { return Some(TitleButton::Close); }
+        if corner {
+            let grip = ui.interact(canvas.rect(width - 20, height - 14, 20, 14), Id::unique((id, "resize")), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+            if grip.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)); }
+        }
+        if !minimize { return None; }
         // The media library of Winamp could not be minimized: use the button of its main window
         let minimize = ui.interact(canvas.rect(width - 21, 3, 9, 9), Id::unique((id, "minimize")), Sense::click());
         let row = if minimize.is_pointer_button_down_on() { 9 } else { 0 };
         self.paint(ui, [Blit { sheet: Sheet::TitleBar, src: (9, row), size: (9, 9), dst: (width - 21, 3) }]);
-        let minimized = minimize.on_hover_text("Minimize").clicked();
-        let grip = ui.interact(canvas.rect(width - 20, height - 14, 20, 14), Id::unique((id, "resize")), Sense::drag())
-            .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-        if grip.drag_started() { ui.ctx().send_viewport_cmd(ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)); }
-        if close.clicked() { Some(TitleButton::Close) } else { minimized.then_some(TitleButton::Minimize) }
+        minimize.on_hover_text("Minimize").clicked().then_some(TitleButton::Minimize)
     }
 
     pub fn sunken(&self, ui: &Ui, (x, y, width, height): Area) {
@@ -197,7 +202,7 @@ impl Pane<'_> {
         let (x, y, width) = area;
         let area = self.canvas.rect(x, y, width, BUTTON_HEIGHT);
         let sense = if enabled { Sense::click() } else { Sense::hover() };
-        let response = ui.interact(area, Id::unique(("window button", id)), sense);
+        let response = ui.interact(area, Id::unique((self.id, "window button", id)), sense);
         let held = enabled && response.is_pointer_button_down_on();
         let on = matches!(face, Face::Switch(_, true));
         ui.painter().rect_filled(area, 0.0, color(self.colors.header_bg));

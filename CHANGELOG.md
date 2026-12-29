@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
+
+### Changed
+
+- The library is attached to the right of the player, in the same window, instead of having its own.
+- Clicking the icon of the system tray also hides the window, not only shows it.
+
+## 1.0.1
 
 ### Added
 
